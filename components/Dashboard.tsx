@@ -1,0 +1,540 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  PolarAngleAxis,
+  RadialBar,
+  RadialBarChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis
+} from "recharts";
+import { DashboardData, DcaAction, FactorScore, RiskLevel } from "@/types/market";
+
+const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v2";
+const REFRESH_MS = 30 * 60 * 1000;
+
+const riskColor: Record<RiskLevel, string> = {
+  极危险: "#e26464",
+  偏危险: "#e99458",
+  中性: "#d9c46b",
+  偏安全: "#5fc7b2",
+  安全: "#66c7e6"
+};
+
+const riskEnglish: Record<RiskLevel, string> = {
+  极危险: "Extreme Risk",
+  偏危险: "High Risk",
+  中性: "Neutral",
+  偏安全: "Moderately Safe",
+  安全: "Safe"
+};
+
+const dcaEnglish: Record<DcaAction, string> = {
+  暂停定投: "Pause",
+  "0.5倍": "Defensive DCA",
+  "1倍": "Standard DCA",
+  "1.5倍": "Aggressive DCA",
+  "2倍": "Strong Accumulation"
+};
+
+const factorColor: Record<FactorScore["key"], string> = {
+  valuation: "#6bb8ff",
+  vix: "#e99458",
+  trend: "#5fc7b2",
+  macro: "#96a8ff",
+  drawdown: "#d9c46b"
+};
+
+type FactorDetail = {
+  zh: string;
+  en: string;
+  rows: Array<{ label: string; value: string }>;
+  note: string;
+  zone: string;
+};
+
+function formatNumber(value: number, digits = 2) {
+  return new Intl.NumberFormat("zh-CN", {
+    maximumFractionDigits: digits,
+    minimumFractionDigits: digits
+  }).format(value);
+}
+
+function formatTime(value: string) {
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(new Date(value));
+}
+
+function getCachedDashboard() {
+  if (typeof window === "undefined") return null;
+  const raw = window.localStorage.getItem(LOCAL_CACHE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { savedAt: number; data: DashboardData };
+    if (Date.now() - parsed.savedAt < REFRESH_MS) {
+      return parsed.data;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function saveCachedDashboard(data: DashboardData) {
+  window.localStorage.setItem(
+    LOCAL_CACHE_KEY,
+    JSON.stringify({
+      savedAt: Date.now(),
+      data
+    })
+  );
+}
+
+function getScoreConclusion(score: number) {
+  if (score <= 20) return "风险收益比显著偏低，建议暂停定投并等待更高安全边际。";
+  if (score <= 40) return "当前风险收益比偏低，建议降低定投强度。";
+  if (score <= 60) return "市场信号分歧较大，适合保持标准节奏。";
+  if (score <= 80) return "安全边际有所改善，可适度提高定投强度。";
+  return "风险补偿较充分，适合执行更积极的长期累积。";
+}
+
+function getTriggerReason(data: DashboardData) {
+  const factor = (key: FactorScore["key"]) => data.factors.find((item) => item.key === key)?.score ?? 50;
+  const reasons = [
+    factor("valuation") < 45 ? "估值偏高" : "",
+    factor("vix") < 45 ? "情绪过热" : "",
+    factor("trend") >= 60 ? "趋势未破" : factor("trend") < 40 ? "趋势转弱" : "",
+    factor("macro") < 45 ? "宏观承压" : "",
+    factor("drawdown") < 45 ? "回撤不足" : factor("drawdown") >= 65 ? "回撤释放" : ""
+  ].filter(Boolean);
+
+  if (reasons.length === 0) return "五因子信号处于均衡状态，适合按纪律执行。";
+  return `${reasons.slice(0, 3).join(" + ")}，对应当前${data.dcaAction}指令。`;
+}
+
+function getValuationZone(pe: number) {
+  if (pe >= 32) return "偏贵 Expensive";
+  if (pe <= 23) return "偏低 Attractive";
+  return "中性 Neutral";
+}
+
+function getSentimentZone(vix: number) {
+  if (vix < 13) return "过度乐观 Complacent";
+  if (vix > 28) return "恐慌 Fearful";
+  return "中性 Balanced";
+}
+
+function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail {
+  const { snapshot, technicals } = data;
+
+  const details: Record<FactorScore["key"], FactorDetail> = {
+    valuation: {
+      zh: "PE估值因子",
+      en: "Valuation Factor",
+      zone: getValuationZone(snapshot.pe),
+      rows: [
+        { label: "当前PE Current PE", value: `${snapshot.pe.toFixed(1)}x` },
+        { label: "估值区间 Valuation Zone", value: getValuationZone(snapshot.pe) },
+        { label: "分数 Score", value: `${factor.score}` }
+      ],
+      note: "PE越高，估值压力越大，模型评分越低。"
+    },
+    vix: {
+      zh: "VIX情绪因子",
+      en: "Sentiment Factor",
+      zone: getSentimentZone(snapshot.vix),
+      rows: [
+        { label: "当前VIX Current VIX", value: snapshot.vix.toFixed(2) },
+        { label: "情绪状态 Market Sentiment", value: getSentimentZone(snapshot.vix) },
+        { label: "分数 Score", value: `${factor.score}` }
+      ],
+      note: "VIX过低代表市场过度乐观，风险补偿不足。"
+    },
+    trend: {
+      zh: "趋势因子",
+      en: "Trend Factor",
+      zone: technicals.sma20 >= technicals.sma60 ? "多头结构 Bullish" : "震荡/转弱 Mixed",
+      rows: [
+        { label: "RSI Relative Strength Index", value: technicals.rsi.toFixed(1) },
+        { label: "MA20 20-Day Moving Average", value: formatNumber(technicals.sma20, 0) },
+        { label: "MA60 60-Day Moving Average", value: formatNumber(technicals.sma60, 0) },
+        { label: "分数 Score", value: `${factor.score}` }
+      ],
+      note: "趋势因子用于判断指数是否仍处于多头结构。"
+    },
+    macro: {
+      zh: "宏观因子",
+      en: "Macro Factor",
+      zone: factor.score >= 60 ? "流动性友好 Supportive" : factor.score < 45 ? "压力区 Tight" : "中性 Neutral",
+      rows: [
+        { label: "10Y美债收益率 US 10Y Treasury Yield", value: `${snapshot.tenYearYield.toFixed(2)}%` },
+        { label: "DXY美元指数 US Dollar Index", value: snapshot.dxy.toFixed(2) },
+        { label: "Fed政策利率 Fed Funds Rate", value: `${snapshot.fedRate.toFixed(2)}%` },
+        { label: "分数 Score", value: `${factor.score}` }
+      ],
+      note: "宏观因子用于评估流动性环境和利率压力。"
+    },
+    drawdown: {
+      zh: "回撤因子",
+      en: "Drawdown Factor",
+      zone: Math.abs(technicals.drawdown) >= 15 ? "深度回撤 Deep Pullback" : "接近高位 Near High",
+      rows: [
+        { label: "当前回撤 Current Drawdown", value: `${technicals.drawdown.toFixed(2)}%` },
+        { label: "距离高点 Distance from High", value: `${Math.abs(technicals.drawdown).toFixed(2)}%` },
+        { label: "分数 Score", value: `${factor.score}` }
+      ],
+      note: "回撤越深，长期定投性价比越高。"
+    }
+  };
+
+  return details[factor.key];
+}
+
+function TitlePair({ zh, en }: { zh: string; en: string }) {
+  return (
+    <span className="title-pair">
+      <span>{zh}</span>
+      <small>{en}</small>
+    </span>
+  );
+}
+
+function ScorePanel({ data }: { data: DashboardData }) {
+  const chartData = [{ name: data.riskLevel, value: data.totalScore, fill: riskColor[data.riskLevel] }];
+
+  return (
+    <section className="panel decision-panel score-panel">
+      <div className="panel-header">
+        <TitlePair zh="综合信号" en="Composite Signal" />
+        <strong style={{ color: riskColor[data.riskLevel] }}>{riskEnglish[data.riskLevel]}</strong>
+      </div>
+      <div className="score-body">
+        <div className="gauge-wrap">
+          <ResponsiveContainer width="100%" height={206}>
+            <RadialBarChart innerRadius="69%" outerRadius="96%" data={chartData} startAngle={210} endAngle={-30}>
+              <PolarAngleAxis type="number" domain={[0, 100]} angleAxisId={0} tick={false} />
+              <RadialBar dataKey="value" cornerRadius={6} background={{ fill: "rgba(84, 112, 155, 0.18)" }} />
+            </RadialBarChart>
+          </ResponsiveContainer>
+          <div className="gauge-score">
+            <b>{data.totalScore}</b>
+            <span>/ 100</span>
+          </div>
+        </div>
+        <div className="rating-line" style={{ color: riskColor[data.riskLevel] }}>
+          <b>{data.riskLevel}</b>
+          <span>{riskEnglish[data.riskLevel]}</span>
+        </div>
+        <p className="decision-copy">{getScoreConclusion(data.totalScore)}</p>
+      </div>
+    </section>
+  );
+}
+
+function DcaPanel({ data }: { data: DashboardData }) {
+  return (
+    <section className="panel decision-panel action-panel">
+      <div className="panel-header">
+        <TitlePair zh="定投建议" en="DCA Command" />
+        <strong>{data.marketRegime}</strong>
+      </div>
+      <div className="action-body">
+        <b className="action-text">{data.dcaAction}</b>
+        <span className="action-mode">{dcaEnglish[data.dcaAction]}</span>
+        <p className="decision-copy">{getTriggerReason(data)}</p>
+        <div className="action-meta">
+          <span>PE {data.snapshot.pe.toFixed(1)}x</span>
+          <span>VIX {data.snapshot.vix.toFixed(2)}</span>
+          <span>RSI {data.technicals.rsi.toFixed(1)}</span>
+          <span>DD {data.technicals.drawdown.toFixed(2)}%</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AssessmentPanel({ data }: { data: DashboardData }) {
+  return (
+    <section className="panel decision-panel assessment-panel">
+      <div className="panel-header">
+        <TitlePair zh="今日模型评估" en="Daily Model Assessment" />
+        <strong>{data.dataQuality.toUpperCase()}</strong>
+      </div>
+      <p>{data.aiReport}</p>
+      {data.warnings.length > 0 && (
+        <div className="warnings compact">
+          {data.warnings.slice(0, 2).map((warning) => (
+            <span key={warning}>{warning}</span>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MetricTile({ label, value, sub }: { label: string; value: string; sub: string }) {
+  return (
+    <div className="metric">
+      <span>{label}</span>
+      <b>{value}</b>
+      <small>{sub}</small>
+    </div>
+  );
+}
+
+function FactorCard({ factor, data }: { factor: FactorScore; data: DashboardData }) {
+  const detail = getFactorDetail(factor, data);
+
+  return (
+    <article className="factor-card">
+      <div className="factor-top">
+        <TitlePair zh={detail.zh} en={detail.en} />
+        <b style={{ color: factorColor[factor.key] }}>{factor.score}</b>
+      </div>
+      <div className="factor-bar" aria-hidden="true">
+        <i style={{ width: `${factor.score}%`, background: factorColor[factor.key] }} />
+      </div>
+      <div className="factor-rows">
+        {detail.rows.map((row) => (
+          <div key={row.label}>
+            <span>{row.label}</span>
+            <strong>{row.value}</strong>
+          </div>
+        ))}
+      </div>
+      <p>{detail.note}</p>
+    </article>
+  );
+}
+
+function FactorGrid({ data }: { data: DashboardData }) {
+  return (
+    <section className="factor-grid">
+      {data.factors.map((factor) => (
+        <FactorCard data={data} factor={factor} key={factor.key} />
+      ))}
+    </section>
+  );
+}
+
+function TrendCharts({ data }: { data: DashboardData }) {
+  const factorChartData = data.factors.map((factor) => ({
+    name: getFactorDetail(factor, data).zh.replace("因子", ""),
+    score: factor.score,
+    fill: factorColor[factor.key]
+  }));
+
+  return (
+    <section className="chart-grid">
+      <div className="panel chart-panel wide">
+        <div className="panel-header">
+          <TitlePair zh="综合评分趋势" en="Composite Score Trend" />
+          <strong>90D</strong>
+        </div>
+        <ResponsiveContainer width="100%" height={300}>
+          <AreaChart data={data.history}>
+            <defs>
+              <linearGradient id="scoreFill" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0%" stopColor="#66c7e6" stopOpacity={0.34} />
+                <stop offset="100%" stopColor="#66c7e6" stopOpacity={0.03} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid stroke="rgba(93, 122, 170, 0.18)" vertical={false} />
+            <XAxis dataKey="date" tick={{ fill: "#7f91ad", fontSize: 11 }} minTickGap={34} />
+            <YAxis yAxisId="left" tick={{ fill: "#7f91ad", fontSize: 11 }} domain={["dataMin", "dataMax"]} />
+            <YAxis yAxisId="right" orientation="right" tick={{ fill: "#7f91ad", fontSize: 11 }} domain={[0, 100]} />
+            <Tooltip contentStyle={{ background: "#07152c", border: "1px solid rgba(110, 144, 196, 0.28)", color: "#dce8f8" }} />
+            <Area yAxisId="right" type="monotone" dataKey="score" stroke="#66c7e6" fill="url(#scoreFill)" name="Score" />
+            <Line yAxisId="left" type="monotone" dataKey="close" stroke="#d9c46b" strokeWidth={2} dot={false} name="NDX" />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+
+      <div className="panel chart-panel">
+        <div className="panel-header">
+          <TitlePair zh="五因子矩阵" en="Five-Factor Matrix" />
+          <strong>0-100</strong>
+        </div>
+        <ResponsiveContainer width="100%" height={300}>
+          <BarChart data={factorChartData} layout="vertical" margin={{ left: 12, right: 18 }}>
+            <CartesianGrid stroke="rgba(93, 122, 170, 0.18)" horizontal={false} />
+            <XAxis type="number" domain={[0, 100]} tick={{ fill: "#7f91ad", fontSize: 11 }} />
+            <YAxis type="category" dataKey="name" tick={{ fill: "#b9c7dc", fontSize: 12 }} width={58} />
+            <Tooltip contentStyle={{ background: "#07152c", border: "1px solid rgba(110, 144, 196, 0.28)", color: "#dce8f8" }} />
+            <Bar dataKey="score" radius={[0, 5, 5, 0]}>
+              {factorChartData.map((entry) => (
+                <Cell key={entry.name} fill={entry.fill} />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </section>
+  );
+}
+
+function Heatmap({ data }: { data: DashboardData }) {
+  return (
+    <section className="panel heatmap-panel">
+      <div className="panel-header">
+        <TitlePair zh="风险热力图" en="Risk Heatmap" />
+        <strong>{data.marketRegime}</strong>
+      </div>
+      <div className="heatmap">
+        {data.heatmap.map((item) => (
+          <div className="heat-cell" key={item.label} style={{ borderColor: riskColor[item.zone] }}>
+            <span>{item.label}</span>
+            <b style={{ color: riskColor[item.zone] }}>{item.score}</b>
+            <small>
+              {item.zone} · {riskEnglish[item.zone]}
+            </small>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DrawdownPanel({ data }: { data: DashboardData }) {
+  return (
+    <section className="panel chart-panel">
+      <div className="panel-header">
+        <TitlePair zh="回撤轨迹" en="Drawdown Tape" />
+        <strong>{data.technicals.drawdown.toFixed(2)}%</strong>
+      </div>
+      <ResponsiveContainer width="100%" height={240}>
+        <LineChart data={data.history}>
+          <CartesianGrid stroke="rgba(93, 122, 170, 0.18)" vertical={false} />
+          <XAxis dataKey="date" tick={{ fill: "#7f91ad", fontSize: 11 }} minTickGap={30} />
+          <YAxis tick={{ fill: "#7f91ad", fontSize: 11 }} />
+          <Tooltip contentStyle={{ background: "#07152c", border: "1px solid rgba(110, 144, 196, 0.28)", color: "#dce8f8" }} />
+          <Line type="monotone" dataKey="drawdown" stroke="#e99458" strokeWidth={2} dot={false} name="Drawdown %" />
+        </LineChart>
+      </ResponsiveContainer>
+    </section>
+  );
+}
+
+function Header({ data, loading, onRefresh }: { data: DashboardData | null; loading: boolean; onRefresh: () => void }) {
+  return (
+    <header className="terminal-header">
+      <div>
+        <span className="eyebrow">NASDAQ100 QUANT DCA TERMINAL</span>
+        <h1>纳指100五因子量化定投终端</h1>
+      </div>
+      <div className="header-actions">
+        <span>{data ? `更新 ${formatTime(data.snapshot.updatedAt)}` : "等待数据"}</span>
+        <button onClick={onRefresh} disabled={loading}>
+          {loading ? "刷新中" : "刷新"}
+        </button>
+      </div>
+    </header>
+  );
+}
+
+export function Dashboard() {
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadData = useCallback(async (force = false) => {
+    setLoading(true);
+    setError(null);
+
+    if (!force) {
+      const cached = getCachedDashboard();
+      if (cached) {
+        setData(cached);
+        setLoading(false);
+      }
+    }
+
+    try {
+      const response = await fetch("/api/market", { cache: "no-store" });
+      if (!response.ok) throw new Error("行情接口暂时不可用");
+      const nextData = (await response.json()) as DashboardData;
+      setData(nextData);
+      saveCachedDashboard(nextData);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "数据获取失败");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+    const timer = window.setInterval(() => loadData(true), REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [loadData]);
+
+  const metrics = useMemo(() => {
+    if (!data) return [];
+    return [
+      { label: "NDX", value: formatNumber(data.snapshot.ndx, 2), sub: "Nasdaq100 Index" },
+      { label: "NQ FUT", value: formatNumber(data.snapshot.nq, 2), sub: "Nasdaq Futures" },
+      { label: "VIX", value: formatNumber(data.snapshot.vix, 2), sub: "Volatility Index" },
+      { label: "US10Y", value: `${formatNumber(data.snapshot.tenYearYield, 2)}%`, sub: "Treasury Yield" },
+      { label: "DXY", value: formatNumber(data.snapshot.dxy, 2), sub: "US Dollar Index" },
+      { label: "GOLD", value: formatNumber(data.snapshot.gold, 1), sub: "Gold Futures" },
+      { label: "COPPER", value: formatNumber(data.snapshot.copper, 3), sub: "Copper Futures" },
+      { label: "FED", value: `${formatNumber(data.snapshot.fedRate, 2)}%`, sub: "Fed Funds Rate" }
+    ];
+  }, [data]);
+
+  return (
+    <main className="dashboard-shell">
+      <Header data={data} loading={loading} onRefresh={() => loadData(true)} />
+
+      {error && <div className="error-banner">{error}</div>}
+
+      {!data ? (
+        <section className="loading-panel">
+          <span>Loading Market Data</span>
+          <b>初始化行情、宏观与因子模型</b>
+        </section>
+      ) : (
+        <>
+          <section className="decision-grid">
+            <ScorePanel data={data} />
+            <DcaPanel data={data} />
+            <AssessmentPanel data={data} />
+          </section>
+
+          <section className="metrics-grid">
+            {metrics.map((metric) => (
+              <MetricTile key={metric.label} {...metric} />
+            ))}
+          </section>
+
+          <FactorGrid data={data} />
+          <TrendCharts data={data} />
+
+          <section className="bottom-grid">
+            <Heatmap data={data} />
+            <DrawdownPanel data={data} />
+          </section>
+
+          <footer className="terminal-footer">
+            <span>30分钟自动刷新 · 本地缓存已启用</span>
+            <span>{data.sources.slice(0, 5).join(" / ")}</span>
+          </footer>
+        </>
+      )}
+    </main>
+  );
+}

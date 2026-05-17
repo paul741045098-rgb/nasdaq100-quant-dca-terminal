@@ -1,0 +1,51 @@
+import { DashboardData, DcaAction, FactorScore, RiskLevel } from "@/types/market";
+
+const dcaPhrase: Record<DcaAction, string> = {
+  暂停定投: "暂停定投",
+  "0.5倍": "0.5倍防守定投",
+  "1倍": "1.0倍标准定投",
+  "1.5倍": "1.5倍积极定投",
+  "2倍": "2.0倍加倍投入"
+};
+
+function factor(factors: FactorScore[], key: FactorScore["key"]) {
+  return factors.find((item) => item.key === key)?.score ?? 50;
+}
+
+function riskLabel(level: RiskLevel) {
+  return level === "安全" ? "安全区间" : `${level}区间`;
+}
+
+export function generateDailyAssessment(data: Omit<DashboardData, "aiReport">) {
+  const valuation = factor(data.factors, "valuation");
+  const vix = factor(data.factors, "vix");
+  const trend = factor(data.factors, "trend");
+  const macro = factor(data.factors, "macro");
+  const drawdown = factor(data.factors, "drawdown");
+
+  const drags = [
+    valuation < 45 ? "估值压力较高" : "",
+    vix < 45 ? "市场情绪偏乐观，风险补偿不足" : "",
+    macro < 45 ? "利率或美元环境形成压力" : "",
+    drawdown < 45 ? "指数距离高点较近，安全边际不足" : ""
+  ].filter(Boolean);
+
+  const supports = [
+    trend >= 60 ? "趋势结构尚未破坏" : "",
+    drawdown >= 65 ? "回撤已提升长期投入赔率" : "",
+    macro >= 60 ? "宏观流动性压力相对可控" : ""
+  ].filter(Boolean);
+
+  const mainRisk = drags.length ? drags.slice(0, 2).join("，") : "五因子未出现单一极端拖累";
+  const supportText = supports.length ? supports.slice(0, 2).join("，") : "趋势与宏观信号仍需继续确认";
+  const nextSignal =
+    data.totalScore <= 40
+      ? "等待VIX回升、估值回落或指数出现有效回撤后再提高投入强度"
+      : data.totalScore <= 60
+        ? "观察MA20能否重新上穿MA60，以及美元和美债收益率是否回落"
+        : "继续跟踪VIX是否过低、RSI是否过热，防止追涨阶段风险补偿下降";
+
+  return `今日NDX综合评分为${data.totalScore}分，处于${riskLabel(data.riskLevel)}。主要压力来自${mainRisk}；同时${supportText}。当前更适合${dcaPhrase[data.dcaAction]}，不宜一次性大幅加仓。下一步重点观察${nextSignal}。`;
+}
+
+export const generateAiReport = generateDailyAssessment;
