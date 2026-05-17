@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const revalidate = 0;
 
-const CACHE_KEY = "market-dashboard-v1";
+const CACHE_KEY = "market-dashboard-v2";
 const CACHE_TTL = 30 * 60 * 1000;
 
 export async function GET() {

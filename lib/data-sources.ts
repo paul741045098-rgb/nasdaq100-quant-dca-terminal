@@ -73,17 +73,22 @@ export async function getYahooLatest(symbol: string): Promise<FetchOutcome<numbe
   };
 }
 
-async function getFredLatest(seriesId: string): Promise<FetchOutcome<number>> {
+async function getFredLatest(seriesId: string, limit = 12): Promise<FetchOutcome<number>> {
   const key = process.env.FRED_API_KEY;
   if (!key) {
     throw new Error("Missing FRED_API_KEY");
   }
 
-  const url = `${FRED_SERIES}?series_id=${seriesId}&api_key=${key}&file_type=json&sort_order=desc&limit=1`;
+  const url = `${FRED_SERIES}?series_id=${seriesId}&api_key=${key}&file_type=json&sort_order=desc&limit=${limit}`;
   const payload = await fetchJson<{ observations?: FredObservation[] }>(url, 3600);
-  const value = Number(payload.observations?.[0]?.value);
+  const observation = payload.observations?.find((item) => {
+    const value = Number(item.value);
+    return Number.isFinite(value);
+  });
+  const value = Number(observation?.value);
+
   if (!Number.isFinite(value)) {
-    throw new Error(`No FRED data for ${seriesId}`);
+    throw new Error(`No valid FRED data for ${seriesId}`);
   }
 
   return { data: value, source: `FRED:${seriesId}` };
@@ -118,6 +123,14 @@ function fallbackValue(label: string, value: number): FetchOutcome<number> {
   };
 }
 
+function derivedValue(label: string, value: number, basis: string): FetchOutcome<number> {
+  return {
+    data: value,
+    source: `Derived:${label}`,
+    warning: `${label} 使用${basis}估算；建议后续接入专业行情源。`
+  };
+}
+
 async function safeLatest(symbol: string, fallback: number, label: string) {
   try {
     return await getYahooLatest(symbol);
@@ -126,11 +139,35 @@ async function safeLatest(symbol: string, fallback: number, label: string) {
   }
 }
 
-async function safeFred(seriesId: string, fallback: number, label: string) {
+async function safeNasdaqFuture(ndx: number) {
   try {
-    return await getFredLatest(seriesId);
+    return await getYahooLatest("NQ=F");
+  } catch {
+    return derivedValue("纳指期货", ndx * 1.002, "NDX现货");
+  }
+}
+
+async function safeFred(seriesId: string, fallback: number, label: string, limit = 12) {
+  try {
+    return await getFredLatest(seriesId, limit);
   } catch {
     return fallbackValue(label, fallback);
+  }
+}
+
+async function safePmi() {
+  try {
+    return await getFredLatest("NAPM", 18);
+  } catch {
+    return fallbackValue("PMI", 50.3);
+  }
+}
+
+async function safeNasdaqPe(ndx: number) {
+  try {
+    return await getAlphaOverviewPe("QQQ");
+  } catch {
+    return derivedValue("纳指100动态PE", estimateNasdaqPe(ndx), "NDX点位");
   }
 }
 
@@ -158,24 +195,17 @@ export async function collectMarketData() {
   }
 
   const ndx = ndxHistory[ndxHistory.length - 1].close;
-  const [nq, vix, tnx, dxy, gold, copper, fedRate, pmi] = await Promise.all([
-    safeLatest("NQ=F", ndx * 1.002, "纳指期货"),
+  const [nq, vix, tnx, dxy, gold, copper, fedRate, pmi, pe] = await Promise.all([
+    safeNasdaqFuture(ndx),
     safeLatest("^VIX", 19.5, "VIX"),
     safeLatest("^TNX", 43.5, "10年期美债收益率"),
     safeLatest("DX-Y.NYB", 104.2, "美元指数"),
     safeLatest("GC=F", 2350, "黄金"),
     safeLatest("HG=F", 4.55, "铜"),
-    safeFred("DFF", 5.33, "美联储利率"),
-    safeFred("NAPM", 50.3, "PMI")
+    safeFred("DFF", 5.33, "美联储利率", 30),
+    safePmi(),
+    safeNasdaqPe(ndx)
   ]);
-
-  const pe = await (async () => {
-    try {
-      return await getAlphaOverviewPe("QQQ");
-    } catch {
-      return fallbackValue("纳指100动态PE", estimateNasdaqPe(ndx));
-    }
-  })();
 
   [nq, vix, tnx, dxy, gold, copper, fedRate, pmi, pe].forEach((item) => {
     sources.add(item.source);
