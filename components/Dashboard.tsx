@@ -18,10 +18,10 @@ import {
   XAxis,
   YAxis
 } from "recharts";
-import { DashboardData, DcaAction, FactorScore, RiskLevel } from "@/types/market";
+import { DashboardData, DcaAction, FactorScore, MarketDataSource, RiskLevel } from "@/types/market";
 
-const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v2";
-const REFRESH_MS = 30 * 60 * 1000;
+const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v3";
+const REFRESH_MS = 8 * 60 * 1000;
 
 const riskColor: Record<RiskLevel, string> = {
   极危险: "#e26464",
@@ -55,6 +55,14 @@ const factorColor: Record<FactorScore["key"], string> = {
   drawdown: "#d9c46b"
 };
 
+const sourceStatusLabel: Record<MarketDataSource["status"], string> = {
+  live: "实时",
+  close: "收盘",
+  "latest-valid": "最新有效",
+  derived: "估算",
+  fallback: "降级"
+};
+
 type FactorDetail = {
   zh: string;
   en: string;
@@ -70,7 +78,8 @@ function formatNumber(value: number, digits = 2) {
   }).format(value);
 }
 
-function formatTime(value: string) {
+function formatTime(value?: string) {
+  if (!value) return "N/A";
   return new Intl.DateTimeFormat("zh-CN", {
     month: "2-digit",
     day: "2-digit",
@@ -277,7 +286,7 @@ function AssessmentPanel({ data }: { data: DashboardData }) {
       <p>{data.aiReport}</p>
       {data.warnings.length > 0 && (
         <div className="warnings compact">
-          {data.warnings.slice(0, 2).map((warning) => (
+          {data.warnings.slice(0, 3).map((warning) => (
             <span key={warning}>{warning}</span>
           ))}
         </div>
@@ -293,6 +302,29 @@ function MetricTile({ label, value, sub }: { label: string; value: string; sub: 
       <b>{value}</b>
       <small>{sub}</small>
     </div>
+  );
+}
+
+function DataSourcePanel({ data }: { data: DashboardData }) {
+  const rows = Object.values(data.dataSources);
+
+  return (
+    <section className="panel source-panel">
+      <div className="panel-header">
+        <TitlePair zh="数据来源" en="Data Lineage" />
+        <strong>{data.dataQuality.toUpperCase()}</strong>
+      </div>
+      <div className="source-grid">
+        {rows.map((row) => (
+          <div className={`source-chip ${row.status}`} key={row.key}>
+            <span>{row.label}</span>
+            <b>{sourceStatusLabel[row.status]}</b>
+            <small>{row.source}</small>
+            <em>{row.asOf ? formatTime(row.asOf) : "N/A"}</em>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -465,7 +497,10 @@ export function Dashboard() {
 
     try {
       const response = await fetch("/api/market", { cache: "no-store" });
-      if (!response.ok) throw new Error("行情接口暂时不可用");
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { message?: string; note?: string } | null;
+        throw new Error(payload?.message || payload?.note || "行情接口暂时不可用");
+      }
       const nextData = (await response.json()) as DashboardData;
       setData(nextData);
       saveCachedDashboard(nextData);
@@ -485,7 +520,7 @@ export function Dashboard() {
   const metrics = useMemo(() => {
     if (!data) return [];
     return [
-      { label: "NDX", value: formatNumber(data.snapshot.ndx, 2), sub: "Nasdaq100 Index" },
+      { label: "NDX", value: formatNumber(data.snapshot.ndx, 2), sub: "Nasdaq100 Close" },
       { label: "NQ FUT", value: formatNumber(data.snapshot.nq, 2), sub: "Nasdaq Futures" },
       { label: "VIX", value: formatNumber(data.snapshot.vix, 2), sub: "Volatility Index" },
       { label: "US10Y", value: `${formatNumber(data.snapshot.tenYearYield, 2)}%`, sub: "Treasury Yield" },
@@ -521,6 +556,7 @@ export function Dashboard() {
             ))}
           </section>
 
+          <DataSourcePanel data={data} />
           <FactorGrid data={data} />
           <TrendCharts data={data} />
 
@@ -530,7 +566,7 @@ export function Dashboard() {
           </section>
 
           <footer className="terminal-footer">
-            <span>30分钟自动刷新 · 本地缓存已启用</span>
+            <span>8分钟自动刷新 · NDX使用日线收盘 · 实时项使用Yahoo最新报价</span>
             <span>{data.sources.slice(0, 5).join(" / ")}</span>
           </footer>
         </>

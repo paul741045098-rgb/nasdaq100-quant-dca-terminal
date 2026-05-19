@@ -1,4 +1,4 @@
-# NASDAQ100 五因子量化定投模型
+# NASDAQ100 五因子量化定投终端
 
 基于 Next.js + TypeScript + Recharts 的 NASDAQ100 Quant DCA Terminal，用于每日投资复盘、五因子评分、定投倍率建议和宏观模型解读。
 
@@ -6,25 +6,38 @@
 
 - 自动获取 NDX、NQ、VIX、10年期美债收益率、DXY、黄金、铜、美联储利率、PMI 等数据
 - 构建 PE估值、VIX情绪、趋势、宏观、回撤五因子评分
-- 输出综合得分、风险等级、定投倍数建议
+- 输出综合得分、风险等级、定投倍率建议
 - 生成 120-180 字 Daily Model Assessment
-- 30分钟 API 缓存 + 浏览器本地缓存，降低 API 频率压力
+- 服务端 8 分钟缓存 + 浏览器本地缓存，降低免费数据源频率压力
 - 深蓝色金融终端 UI，支持移动端适配
 
-## 数据源与环境变量
+## 数据源策略
 
-默认优先使用 Yahoo Finance 获取行情数据，不需要 API Key。
+本项目不把模拟数据伪装成真实行情。每个关键字段都会返回来源、状态和更新时间。
+
+- NDX 历史日线：优先 Yahoo Finance `^NDX`，失败时使用 Nasdaq Official 历史收盘数据
+- NQ、VIX、10Y、DXY、黄金、铜：优先 Yahoo Finance 最新报价，失败时使用 CNBC 免费延迟/准实时报价
+- 美联储利率、PMI：优先 FRED API 最近有效值
+- PE：配置 AlphaVantage 后使用 QQQ PE；未配置时明确标记为 NDX 点位估算
+
+页面顶部状态含义：
+
+- `LIVE`：关键数据均来自实时或最新有效外部源
+- `PARTIAL`：核心行情可用，但 PE/FRED 等增强数据存在估算或降级
+- `FALLBACK`：核心行情字段存在不可用项
+
+## 环境变量
 
 可选环境变量：
 
 ```bash
-FRED_API_KEY=你的FRED密钥
-ALPHAVANTAGE_API_KEY=你的AlphaVantage密钥
+FRED_API_KEY=
+ALPHAVANTAGE_API_KEY=
 ```
 
 - `FRED_API_KEY`：改善 Fed Funds Rate、PMI 等宏观数据
 - `ALPHAVANTAGE_API_KEY`：改善估值类数据
-- 未配置时应用仍可运行，会使用降级数据并在界面中提示
+- 未配置时应用仍可运行，但页面会明确显示降级或估算提示
 
 ## 本地运行
 
@@ -44,8 +57,6 @@ http://localhost:3000
 ```bash
 npm run build
 ```
-
-当前项目已通过生产构建检查，可部署到 Vercel。
 
 ## Vercel 部署步骤
 
@@ -67,9 +78,9 @@ FRED_API_KEY
 ALPHAVANTAGE_API_KEY
 ```
 
-8. 点击 `Deploy`。
+8. 点击 `Deploy`。部署完成后，在 Vercel 项目 Overview 页面点击 `Visit` 查看公网地址。
 
-## API Route 部署说明
+## API Route 说明
 
 行情接口位于：
 
@@ -77,14 +88,14 @@ ALPHAVANTAGE_API_KEY
 app/api/market/route.ts
 ```
 
-该接口使用 Next.js App Router Route Handler，已设置为 Node.js runtime，适合部署到 Vercel Serverless Functions。
+该接口使用 Next.js App Router Route Handler，并设置为 Node.js runtime，适合部署到 Vercel Serverless Functions。
 
 注意：
 
 - 服务端内存缓存可减少同一实例内的重复请求
-- 在 Vercel Serverless 环境中，实例可能冷启动或被回收，内存缓存不保证永久存在
-- 接口同时设置了 `Cache-Control: public, s-maxage=1800, stale-while-revalidate=300`
-- 前端也有 30 分钟 localStorage 缓存
+- Vercel Serverless 实例可能冷启动或被回收，内存缓存不保证永久存在
+- 接口设置了 `Cache-Control: public, s-maxage=480, stale-while-revalidate=120`
+- 前端 localStorage 缓存版本为 `nasdaq-five-factor-cache-v3`
 
 ## 项目结构
 
@@ -99,7 +110,7 @@ components/
 lib/
   ai-report.ts              # Daily Model Assessment 文案生成
   cache.ts                  # 服务端内存缓存
-  data-sources.ts           # Yahoo/FRED/AlphaVantage 数据源
+  data-sources.ts           # Yahoo/Nasdaq/CNBC/FRED/AlphaVantage 数据源
   factors.ts                # 五因子评分与定投规则
   indicators.ts             # SMA、MACD、RSI、回撤等指标
 types/

@@ -6,6 +6,30 @@ export type MarketRegime = "流动性行情" | "盈利驱动行情" | "避险行
 
 export type DataQuality = "live" | "partial" | "fallback";
 
+export type MarketFieldKey =
+  | "ndx"
+  | "nq"
+  | "vix"
+  | "tenYearYield"
+  | "dxy"
+  | "gold"
+  | "copper"
+  | "fedRate"
+  | "pmi"
+  | "pe";
+
+export type MarketDataStatus = "live" | "close" | "latest-valid" | "derived" | "fallback";
+
+export interface MarketDataSource {
+  key: MarketFieldKey;
+  label: string;
+  value: number;
+  source: string;
+  status: MarketDataStatus;
+  asOf?: string;
+  note?: string;
+}
+
 export interface PricePoint {
   date: string;
   close: number;
@@ -56,6 +80,7 @@ export interface DashboardData {
   history: Array<PricePoint & { score: number; drawdown: number; vix: number }>;
   heatmap: Array<{ label: string; score: number; zone: RiskLevel }>;
   dataQuality: DataQuality;
+  dataSources: Record<MarketFieldKey, MarketDataSource>;
   sources: string[];
   warnings: string[];
 }
