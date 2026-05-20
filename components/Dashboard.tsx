@@ -566,7 +566,7 @@ export function Dashboard() {
           </section>
 
           <footer className="terminal-footer">
-            <span>8分钟自动刷新 · NDX使用日线收盘 · 实时项使用Yahoo最新报价</span>
+            <span>8分钟自动刷新 · NDX使用日线收盘 · 专业源优先 / 免费源兜底</span>
             <span>{data.sources.slice(0, 5).join(" / ")}</span>
           </footer>
         </>

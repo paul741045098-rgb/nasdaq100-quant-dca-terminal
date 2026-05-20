@@ -15,10 +15,12 @@
 
 本项目不把模拟数据伪装成真实行情。每个关键字段都会返回来源、状态和更新时间。
 
-- NDX 历史日线：优先 Yahoo Finance `^NDX`，失败时使用 Nasdaq Official 历史收盘数据
-- NQ、VIX、10Y、DXY、黄金、铜：优先 Yahoo Finance 最新报价，失败时使用 CNBC 免费延迟/准实时报价
+- NDX 历史日线：优先 Nasdaq Official 历史收盘数据，失败时使用 Yahoo Finance `^NDX`
+- VIX：优先 Polygon 授权指数行情，失败后使用 FMP / Yahoo / CNBC
+- 10Y：优先 FRED `DGS10`，失败后使用 FMP / Yahoo / CNBC
+- NQ、DXY、黄金、铜：优先 FMP 专业接口，失败后使用 Yahoo / CNBC / Stooq 免费延迟行情
 - 美联储利率、PMI：优先 FRED API 最近有效值
-- PE：配置 AlphaVantage 后使用 QQQ PE；未配置时明确标记为 NDX 点位估算
+- PE：优先 FMP `QQQ` PE，失败后使用 AlphaVantage；未配置时明确标记为 NDX 点位估算
 
 页面顶部状态含义：
 
@@ -32,12 +34,28 @@
 
 ```bash
 FRED_API_KEY=
+POLYGON_API_KEY=
+FMP_API_KEY=
 ALPHAVANTAGE_API_KEY=
 ```
 
 - `FRED_API_KEY`：改善 Fed Funds Rate、PMI 等宏观数据
-- `ALPHAVANTAGE_API_KEY`：改善估值类数据
+- `POLYGON_API_KEY`：改善 VIX / 指数类行情质量
+- `FMP_API_KEY`：改善 DXY、商品、估值类数据
+- `ALPHAVANTAGE_API_KEY`：估值类备用数据源
 - 未配置时应用仍可运行，但页面会明确显示降级或估算提示
+
+可选符号覆盖：
+
+```bash
+FMP_PE_SYMBOL=QQQ
+FMP_NQ_SYMBOL=NQUSD
+FMP_VIX_SYMBOL=^VIX
+FMP_DXY_SYMBOL=DXY
+FMP_GOLD_SYMBOL=GCUSD
+FMP_COPPER_SYMBOL=HGUSD
+FMP_TEN_YEAR_SYMBOL=US10Y
+```
 
 ## 本地运行
 
@@ -110,7 +128,7 @@ components/
 lib/
   ai-report.ts              # Daily Model Assessment 文案生成
   cache.ts                  # 服务端内存缓存
-  data-sources.ts           # Yahoo/Nasdaq/CNBC/FRED/AlphaVantage 数据源
+  data-sources.ts           # Nasdaq/Polygon/FMP/Yahoo/CNBC/Stooq/FRED/AlphaVantage 数据源
   factors.ts                # 五因子评分与定投规则
   indicators.ts             # SMA、MACD、RSI、回撤等指标
 types/

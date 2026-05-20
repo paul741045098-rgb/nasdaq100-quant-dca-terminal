@@ -3,8 +3,11 @@ import { MarketDataSource, MarketFieldKey, MarketSnapshot, PricePoint } from "@/
 const YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart";
 const NASDAQ_HISTORICAL = "https://api.nasdaq.com/api/quote/NDX/historical";
 const CNBC_QUOTE = "https://quote.cnbc.com/quote-html-webservice/quote.htm";
+const STOOQ_QUOTE = "https://stooq.com/q/l/";
 const FRED_SERIES = "https://api.stlouisfed.org/fred/series/observations";
 const ALPHA_BASE = "https://www.alphavantage.co/query";
+const FMP_BASE = "https://financialmodelingprep.com/stable";
+const POLYGON_BASE = "https://api.polygon.io";
 
 type YahooChartResult = {
   timestamp?: number[];
@@ -14,7 +17,6 @@ type YahooChartResult = {
   meta?: {
     regularMarketPrice?: number;
     previousClose?: number;
-    exchangeTimezoneName?: string;
   };
 };
 
@@ -39,15 +41,33 @@ type NasdaqHistoricalResponse = {
 type CnbcQuoteResponse = {
   QuickQuoteResult?: {
     QuickQuote?: Array<{
-      symbol?: string;
       code?: string;
       last?: string;
       last_time?: string;
       reg_last_time?: string;
       last_time_msec?: string;
-      name?: string;
     }>;
   };
+};
+
+type FmpQuote = {
+  symbol?: string;
+  price?: number;
+  pe?: number;
+  timestamp?: number;
+};
+
+type PolygonIndexSnapshotResponse = {
+  results?: Array<{
+    ticker?: string;
+    value?: number;
+    last_updated?: number;
+    timeframe?: "DELAYED" | "REAL-TIME";
+    session?: {
+      close?: number;
+      previous_close?: number;
+    };
+  }>;
 };
 
 type FredObservation = {
@@ -59,6 +79,17 @@ type FetchOutcome<T> = {
   data: T;
   source: MarketDataSource;
   warning?: string;
+};
+
+type QuoteInput = {
+  key: Exclude<MarketFieldKey, "ndx">;
+  label: string;
+  yahooSymbol?: string;
+  cnbcSymbol?: string;
+  stooqSymbol?: string;
+  fmpSymbol?: string;
+  polygonTicker?: string;
+  transform?: (value: number) => number;
 };
 
 const fallbackNumbers: Record<Exclude<MarketFieldKey, "ndx">, number> = {
@@ -73,7 +104,7 @@ const fallbackNumbers: Record<Exclude<MarketFieldKey, "ndx">, number> = {
   pe: 30
 };
 
-async function fetchJson<T>(url: string, revalidate = 300, timeoutMs = 12000, headers?: HeadersInit): Promise<T> {
+async function fetchText(url: string, revalidate = 300, timeoutMs = 12000, headers?: HeadersInit) {
   const response = await fetch(url, {
     next: { revalidate },
     signal: AbortSignal.timeout(timeoutMs),
@@ -87,12 +118,23 @@ async function fetchJson<T>(url: string, revalidate = 300, timeoutMs = 12000, he
     throw new Error(`Request failed: ${response.status}`);
   }
 
-  return response.json() as Promise<T>;
+  return response.text();
+}
+
+async function fetchJson<T>(url: string, revalidate = 300, timeoutMs = 12000, headers?: HeadersInit): Promise<T> {
+  const text = await fetchText(url, revalidate, timeoutMs, headers);
+  return JSON.parse(text) as T;
 }
 
 function parseMarketNumber(value: string | number | null | undefined) {
   if (typeof value === "number") return value;
   return Number(String(value ?? "").replace(/[$,%\s,]/g, ""));
+}
+
+function assertPositive(value: number, message: string) {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(message);
+  }
 }
 
 function parseNasdaqDate(value: string) {
@@ -101,7 +143,7 @@ function parseNasdaqDate(value: string) {
   return new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
 }
 
-function formatNasdaqQueryDate(date: Date) {
+function formatQueryDate(date: Date) {
   return date.toISOString().slice(0, 10);
 }
 
@@ -160,8 +202,8 @@ async function getNasdaqHistory(): Promise<FetchOutcome<PricePoint[]>> {
 
   const query = new URLSearchParams({
     assetclass: "index",
-    fromdate: formatNasdaqQueryDate(from),
-    todate: formatNasdaqQueryDate(to),
+    fromdate: formatQueryDate(from),
+    todate: formatQueryDate(to),
     limit: "9999"
   });
   const payload = await fetchJson<NasdaqHistoricalResponse>(
@@ -204,33 +246,24 @@ async function getNasdaqHistory(): Promise<FetchOutcome<PricePoint[]>> {
 
 async function getNdxHistory(): Promise<FetchOutcome<PricePoint[]>> {
   try {
-    return await getYahooHistory("^NDX", "1y", "1d");
+    return await getNasdaqHistory();
   } catch {
-    return getNasdaqHistory();
+    return getYahooHistory("^NDX", "1y", "1d");
   }
 }
 
-async function getYahooQuote(input: {
-  key: MarketFieldKey;
-  label: string;
-  symbol: string;
-  transform?: (value: number) => number;
-}): Promise<FetchOutcome<number>> {
-  const url = `${YAHOO_CHART}/${encodeURIComponent(input.symbol)}?range=1d&interval=1m`;
+async function getYahooQuote(input: QuoteInput & { yahooSymbol: string }): Promise<FetchOutcome<number>> {
+  const url = `${YAHOO_CHART}/${encodeURIComponent(input.yahooSymbol)}?range=1d&interval=1m`;
   const payload = await fetchJson<YahooChartResponse>(url, 300);
   const result = payload.chart?.result?.[0];
 
   if (!result) {
-    throw new Error(payload.chart?.error?.description || `No Yahoo quote data for ${input.symbol}`);
+    throw new Error(payload.chart?.error?.description || `No Yahoo quote data for ${input.yahooSymbol}`);
   }
 
   const latest = latestFiniteClose(result);
   const rawValue = Number(result.meta?.regularMarketPrice ?? latest?.value ?? result.meta?.previousClose);
-
-  if (!Number.isFinite(rawValue) || rawValue <= 0) {
-    throw new Error(`No valid Yahoo quote for ${input.symbol}`);
-  }
-
+  assertPositive(rawValue, `No valid Yahoo quote for ${input.yahooSymbol}`);
   const value = input.transform ? input.transform(rawValue) : rawValue;
 
   return {
@@ -239,7 +272,7 @@ async function getYahooQuote(input: {
       key: input.key,
       label: input.label,
       value,
-      source: `Yahoo Finance:${input.symbol}`,
+      source: `Yahoo Finance:${input.yahooSymbol}`,
       status: "live",
       asOf: latest?.asOf ?? new Date().toISOString(),
       note: "Yahoo 最新报价或 1 分钟数据"
@@ -247,31 +280,20 @@ async function getYahooQuote(input: {
   };
 }
 
-async function getCnbcQuote(input: {
-  key: MarketFieldKey;
-  label: string;
-  symbol: string;
-  transform?: (value: number) => number;
-}): Promise<FetchOutcome<number>> {
+async function getCnbcQuote(input: QuoteInput & { cnbcSymbol: string }): Promise<FetchOutcome<number>> {
   const query = new URLSearchParams({
-    symbols: input.symbol,
+    symbols: input.cnbcSymbol,
     output: "json"
   });
-  const payload = await fetchJson<CnbcQuoteResponse>(
-    `${CNBC_QUOTE}?${query.toString()}`,
-    300,
-    12000,
-    { Accept: "application/json, text/plain, */*" }
-  );
+  const payload = await fetchJson<CnbcQuoteResponse>(`${CNBC_QUOTE}?${query.toString()}`, 300, 12000, {
+    Accept: "application/json, text/plain, */*"
+  });
   const quote = payload.QuickQuoteResult?.QuickQuote?.find((item) => item.code !== "1");
   const rawValue = parseMarketNumber(quote?.last);
-
-  if (!quote || !Number.isFinite(rawValue) || rawValue <= 0) {
-    throw new Error(`No valid CNBC quote for ${input.symbol}`);
-  }
+  assertPositive(rawValue, `No valid CNBC quote for ${input.cnbcSymbol}`);
 
   const value = input.transform ? input.transform(rawValue) : rawValue;
-  const timestamp = parseMarketTimestamp(quote.last_time_msec, quote.reg_last_time ?? quote.last_time);
+  const timestamp = parseMarketTimestamp(quote?.last_time_msec, quote?.reg_last_time ?? quote?.last_time);
 
   return {
     data: value,
@@ -279,10 +301,99 @@ async function getCnbcQuote(input: {
       key: input.key,
       label: input.label,
       value,
-      source: `CNBC:${input.symbol}`,
+      source: `CNBC:${input.cnbcSymbol}`,
       status: timestamp.includes("T") ? "live" : "close",
       asOf: timestamp,
       note: "CNBC 免费延迟/准实时行情"
+    }
+  };
+}
+
+async function getStooqQuote(input: QuoteInput & { stooqSymbol: string }): Promise<FetchOutcome<number>> {
+  const query = new URLSearchParams({
+    s: input.stooqSymbol,
+    f: "sd2t2ohlcv",
+    h: "",
+    e: "csv"
+  });
+  const csv = await fetchText(`${STOOQ_QUOTE}?${query.toString()}`, 300, 12000);
+  const [, row] = csv.trim().split(/\r?\n/);
+  const columns = row?.split(",") ?? [];
+  const rawValue = parseMarketNumber(columns[6]);
+  assertPositive(rawValue, `No valid Stooq quote for ${input.stooqSymbol}`);
+
+  const value = input.transform ? input.transform(rawValue) : rawValue;
+  const asOf = columns[1] && columns[2] && columns[1] !== "N/D" ? `${columns[1]}T${columns[2]}` : new Date().toISOString();
+
+  return {
+    data: value,
+    source: {
+      key: input.key,
+      label: input.label,
+      value,
+      source: `Stooq:${input.stooqSymbol}`,
+      status: "live",
+      asOf,
+      note: "Stooq 免费延迟行情"
+    }
+  };
+}
+
+async function getFmpQuote(input: QuoteInput & { fmpSymbol: string }): Promise<FetchOutcome<number>> {
+  const apiKey = process.env.FMP_API_KEY;
+  if (!apiKey) throw new Error("Missing FMP_API_KEY");
+
+  const query = new URLSearchParams({
+    symbol: input.fmpSymbol,
+    apikey: apiKey
+  });
+  const payload = await fetchJson<FmpQuote[] | FmpQuote>(`${FMP_BASE}/quote?${query.toString()}`, 300);
+  const quote = Array.isArray(payload) ? payload[0] : payload;
+  const rawValue = Number(quote?.price);
+  assertPositive(rawValue, `No valid FMP quote for ${input.fmpSymbol}`);
+
+  const value = input.transform ? input.transform(rawValue) : rawValue;
+
+  return {
+    data: value,
+    source: {
+      key: input.key,
+      label: input.label,
+      value,
+      source: `FMP:${input.fmpSymbol}`,
+      status: "live",
+      asOf: quote?.timestamp ? new Date(quote.timestamp * 1000).toISOString() : new Date().toISOString(),
+      note: "FMP 实时报价"
+    }
+  };
+}
+
+async function getPolygonIndexQuote(input: QuoteInput & { polygonTicker: string }): Promise<FetchOutcome<number>> {
+  const apiKey = process.env.POLYGON_API_KEY;
+  if (!apiKey) throw new Error("Missing POLYGON_API_KEY");
+
+  const query = new URLSearchParams({
+    ticker: input.polygonTicker,
+    apiKey
+  });
+  const payload = await fetchJson<PolygonIndexSnapshotResponse>(`${POLYGON_BASE}/v3/snapshot/indices?${query.toString()}`, 300);
+  const result = payload.results?.find((item) => item.ticker === input.polygonTicker) ?? payload.results?.[0];
+  const rawValue = Number(result?.value ?? result?.session?.close ?? result?.session?.previous_close);
+  assertPositive(rawValue, `No valid Polygon index quote for ${input.polygonTicker}`);
+
+  const value = input.transform ? input.transform(rawValue) : rawValue;
+  const lastUpdatedMs = result?.last_updated ? Math.floor(result.last_updated / 1_000_000) : Date.now();
+
+  return {
+    data: value,
+    source: {
+      key: input.key,
+      label: input.label,
+      value,
+      source: `Polygon:${input.polygonTicker}`,
+      status: "live",
+      asOf: new Date(lastUpdatedMs).toISOString(),
+      note: result?.timeframe === "REAL-TIME" ? "Polygon 授权实时指数行情" : "Polygon 授权延迟指数行情"
     }
   };
 }
@@ -307,14 +418,17 @@ async function getFredLatest(input: { key: MarketFieldKey; label: string; series
     throw new Error("Missing FRED_API_KEY");
   }
 
-  const url = `${FRED_SERIES}?series_id=${input.seriesId}&api_key=${key}&file_type=json&sort_order=desc&limit=${input.limit ?? 18}`;
-  const payload = await fetchJson<{ observations?: FredObservation[] }>(url, 1800);
+  const query = new URLSearchParams({
+    series_id: input.seriesId,
+    api_key: key,
+    file_type: "json",
+    sort_order: "desc",
+    limit: String(input.limit ?? 18)
+  });
+  const payload = await fetchJson<{ observations?: FredObservation[] }>(`${FRED_SERIES}?${query.toString()}`, 1800);
   const observation = payload.observations?.find((item) => Number.isFinite(Number(item.value)));
   const value = Number(observation?.value);
-
-  if (!Number.isFinite(value)) {
-    throw new Error(`No valid FRED data for ${input.seriesId}`);
-  }
+  assertPositive(value, `No valid FRED data for ${input.seriesId}`);
 
   return {
     data: value,
@@ -336,12 +450,14 @@ async function getAlphaOverviewPe(): Promise<FetchOutcome<number>> {
     throw new Error("Missing ALPHAVANTAGE_API_KEY");
   }
 
-  const url = `${ALPHA_BASE}?function=OVERVIEW&symbol=QQQ&apikey=${key}`;
-  const payload = await fetchJson<Record<string, string>>(url, 86400);
+  const query = new URLSearchParams({
+    function: "OVERVIEW",
+    symbol: "QQQ",
+    apikey: key
+  });
+  const payload = await fetchJson<Record<string, string>>(`${ALPHA_BASE}?${query.toString()}`, 86400);
   const pe = Number(payload.PERatio || payload.ForwardPE);
-  if (!Number.isFinite(pe) || pe <= 0) {
-    throw new Error("No AlphaVantage PE for QQQ");
-  }
+  assertPositive(pe, "No AlphaVantage PE for QQQ");
 
   return {
     data: pe,
@@ -352,6 +468,31 @@ async function getAlphaOverviewPe(): Promise<FetchOutcome<number>> {
       source: "AlphaVantage:QQQ",
       status: "live",
       asOf: new Date().toISOString(),
+      note: "使用 QQQ PE 作为纳指100估值代理"
+    }
+  };
+}
+
+async function getFmpPe(): Promise<FetchOutcome<number>> {
+  const apiKey = process.env.FMP_API_KEY;
+  if (!apiKey) throw new Error("Missing FMP_API_KEY");
+
+  const symbol = process.env.FMP_PE_SYMBOL || "QQQ";
+  const query = new URLSearchParams({ symbol, apikey: apiKey });
+  const payload = await fetchJson<FmpQuote[] | FmpQuote>(`${FMP_BASE}/quote?${query.toString()}`, 1800);
+  const quote = Array.isArray(payload) ? payload[0] : payload;
+  const pe = Number(quote?.pe);
+  assertPositive(pe, `No FMP PE for ${symbol}`);
+
+  return {
+    data: pe,
+    source: {
+      key: "pe",
+      label: "纳指100动态PE",
+      value: pe,
+      source: `FMP:${symbol}`,
+      status: "live",
+      asOf: quote?.timestamp ? new Date(quote.timestamp * 1000).toISOString() : new Date().toISOString(),
       note: "使用 QQQ PE 作为纳指100估值代理"
     }
   };
@@ -397,37 +538,70 @@ function derivedOutcome(key: MarketFieldKey, label: string, value: number, basis
   };
 }
 
-async function safeYahooQuote(input: {
-  key: Exclude<MarketFieldKey, "ndx">;
-  label: string;
-  symbol: string;
-  cnbcSymbol?: string;
-  transform?: (value: number) => number;
-}) {
-  try {
-    return await getYahooQuote(input);
-  } catch (error) {
-    if (input.cnbcSymbol) {
-      try {
-        return await getCnbcQuote({ ...input, symbol: input.cnbcSymbol });
-      } catch {
-        return fallbackOutcome(input.key, input.label, error);
-      }
-    }
+async function firstAvailable<T>(tasks: Array<() => Promise<FetchOutcome<T>>>) {
+  let lastError: unknown;
 
+  for (const task of tasks) {
+    try {
+      return await task();
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error("All data providers failed");
+}
+
+async function safeQuote(input: QuoteInput) {
+  const tasks: Array<() => Promise<FetchOutcome<number>>> = [];
+
+  if (input.polygonTicker) {
+    const polygonTicker = input.polygonTicker;
+    tasks.push(() => getPolygonIndexQuote({ ...input, polygonTicker }));
+  }
+
+  if (input.fmpSymbol) {
+    const fmpSymbol = input.fmpSymbol;
+    tasks.push(() => getFmpQuote({ ...input, fmpSymbol }));
+  }
+
+  if (input.yahooSymbol) {
+    const yahooSymbol = input.yahooSymbol;
+    tasks.push(() => getYahooQuote({ ...input, yahooSymbol }));
+  }
+
+  if (input.cnbcSymbol) {
+    const cnbcSymbol = input.cnbcSymbol;
+    tasks.push(() => getCnbcQuote({ ...input, cnbcSymbol }));
+  }
+
+  if (input.stooqSymbol) {
+    const stooqSymbol = input.stooqSymbol;
+    tasks.push(() => getStooqQuote({ ...input, stooqSymbol }));
+  }
+
+  try {
+    return await firstAvailable<number>(tasks);
+  } catch (error) {
     return fallbackOutcome(input.key, input.label, error);
   }
 }
 
 async function safeNasdaqFuture(ndx: number) {
   try {
-    return await getYahooQuote({ key: "nq", label: "纳指期货", symbol: "NQ=F" });
+    return await firstAvailable<number>([
+      () =>
+        getFmpQuote({
+          key: "nq",
+          label: "纳指期货",
+          fmpSymbol: process.env.FMP_NQ_SYMBOL || "NQUSD"
+        }),
+      () => getYahooQuote({ key: "nq", label: "纳指期货", yahooSymbol: "NQ=F" }),
+      () => getCnbcQuote({ key: "nq", label: "纳指期货", cnbcSymbol: "@ND.1" }),
+      () => getStooqQuote({ key: "nq", label: "纳指期货", stooqSymbol: "nq.f" })
+    ]);
   } catch {
-    try {
-      return await getCnbcQuote({ key: "nq", label: "纳指期货", symbol: "@ND.1" });
-    } catch {
-      return derivedOutcome("nq", "纳指期货", ndx * 1.002, "NDX现货");
-    }
+    return derivedOutcome("nq", "纳指期货", ndx * 1.002, "NDX现货");
   }
 }
 
@@ -439,9 +613,28 @@ async function safeFred(input: { key: Exclude<MarketFieldKey, "ndx">; label: str
   }
 }
 
+async function safeTreasuryYield() {
+  try {
+    return await firstAvailable<number>([
+      () => getFredLatest({ key: "tenYearYield", label: "10年期美债收益率", seriesId: "DGS10", limit: 14 }),
+      () =>
+        getFmpQuote({
+          key: "tenYearYield",
+          label: "10年期美债收益率",
+          fmpSymbol: process.env.FMP_TEN_YEAR_SYMBOL || "US10Y",
+          transform: (value) => (value > 20 ? value / 10 : value)
+        }),
+      () => getYahooQuote({ key: "tenYearYield", label: "10年期美债收益率", yahooSymbol: "^TNX", transform: (value) => (value > 20 ? value / 10 : value) }),
+      () => getCnbcQuote({ key: "tenYearYield", label: "10年期美债收益率", cnbcSymbol: "US10Y", transform: (value) => (value > 20 ? value / 10 : value) })
+    ]);
+  } catch (error) {
+    return fallbackOutcome("tenYearYield", "10年期美债收益率", error);
+  }
+}
+
 async function safeNasdaqPe(ndx: number) {
   try {
-    return await getAlphaOverviewPe();
+    return await firstAvailable<number>([() => getFmpPe(), () => getAlphaOverviewPe()]);
   } catch {
     return derivedOutcome("pe", "纳指100动态PE", estimateNasdaqPe(ndx), "NDX点位");
   }
@@ -460,11 +653,40 @@ export async function collectMarketData() {
 
   const [nq, vix, tnx, dxy, gold, copper, fedRate, pmi, pe] = await Promise.all([
     safeNasdaqFuture(ndx),
-    safeYahooQuote({ key: "vix", label: "VIX恐慌指数", symbol: "^VIX", cnbcSymbol: ".VIX" }),
-    safeYahooQuote({ key: "tenYearYield", label: "10年期美债收益率", symbol: "^TNX", cnbcSymbol: "US10Y", transform: (value) => (value > 20 ? value / 10 : value) }),
-    safeYahooQuote({ key: "dxy", label: "美元指数DXY", symbol: "DX-Y.NYB", cnbcSymbol: ".DXY" }),
-    safeYahooQuote({ key: "gold", label: "黄金价格", symbol: "GC=F", cnbcSymbol: "@GC.1" }),
-    safeYahooQuote({ key: "copper", label: "铜价", symbol: "HG=F", cnbcSymbol: "@HG.1" }),
+    safeQuote({
+      key: "vix",
+      label: "VIX恐慌指数",
+      polygonTicker: process.env.POLYGON_VIX_TICKER || "I:VIX",
+      fmpSymbol: process.env.FMP_VIX_SYMBOL || "^VIX",
+      yahooSymbol: "^VIX",
+      cnbcSymbol: ".VIX"
+    }),
+    safeTreasuryYield(),
+    safeQuote({
+      key: "dxy",
+      label: "美元指数DXY",
+      fmpSymbol: process.env.FMP_DXY_SYMBOL || "DXY",
+      yahooSymbol: "DX-Y.NYB",
+      cnbcSymbol: ".DXY",
+      stooqSymbol: "dx.f"
+    }),
+    safeQuote({
+      key: "gold",
+      label: "黄金价格",
+      fmpSymbol: process.env.FMP_GOLD_SYMBOL || "GCUSD",
+      yahooSymbol: "GC=F",
+      cnbcSymbol: "@GC.1",
+      stooqSymbol: "gc.f"
+    }),
+    safeQuote({
+      key: "copper",
+      label: "铜价",
+      fmpSymbol: process.env.FMP_COPPER_SYMBOL || "HGUSD",
+      yahooSymbol: "HG=F",
+      cnbcSymbol: "@HG.1",
+      stooqSymbol: "hg.f",
+      transform: (value) => (value > 20 ? value / 100 : value)
+    }),
     safeFred({ key: "fedRate", label: "美联储利率", seriesId: "DFF", limit: 30 }),
     safeFred({ key: "pmi", label: "PMI", seriesId: "NAPM", limit: 18 }),
     safeNasdaqPe(ndx)
