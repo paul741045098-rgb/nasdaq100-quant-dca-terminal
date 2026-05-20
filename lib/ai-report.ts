@@ -24,7 +24,7 @@ export function generateDailyAssessment(data: Omit<DashboardData, "aiReport">) {
   const drawdown = factor(data.factors, "drawdown");
 
   const drags = [
-    valuation < 45 ? "估值压力较高" : "",
+    valuation < 45 ? "Forward PE估值压力较高" : "",
     vix < 45 ? "市场情绪偏乐观，风险补偿不足" : "",
     macro < 45 ? "利率或美元环境形成压力" : "",
     drawdown < 45 ? "指数距离高点较近，安全边际不足" : ""

@@ -57,6 +57,15 @@ type FmpQuote = {
   timestamp?: number;
 };
 
+type FmpAnalystEstimate = {
+  date?: string;
+  period?: string;
+  estimatedEpsAvg?: number;
+  epsAvg?: number;
+  epsavg?: number;
+  epsEstimatedAverage?: number;
+};
+
 type PolygonIndexSnapshotResponse = {
   results?: Array<{
     ticker?: string;
@@ -101,7 +110,7 @@ const fallbackNumbers: Record<Exclude<MarketFieldKey, "ndx">, number> = {
   copper: 4.2,
   fedRate: 5.33,
   pmi: 50,
-  pe: 30
+  pe: 26
 };
 
 async function fetchText(url: string, revalidate = 300, timeoutMs = 12000, headers?: HeadersInit) {
@@ -456,19 +465,19 @@ async function getAlphaOverviewPe(): Promise<FetchOutcome<number>> {
     apikey: key
   });
   const payload = await fetchJson<Record<string, string>>(`${ALPHA_BASE}?${query.toString()}`, 86400);
-  const pe = Number(payload.PERatio || payload.ForwardPE);
-  assertPositive(pe, "No AlphaVantage PE for QQQ");
+  const pe = Number(payload.ForwardPE || payload.PERatio);
+  assertPositive(pe, "No AlphaVantage forward PE for QQQ");
 
   return {
     data: pe,
     source: {
       key: "pe",
-      label: "纳指100动态PE",
+      label: "纳指100预期PE",
       value: pe,
       source: "AlphaVantage:QQQ",
       status: "live",
       asOf: new Date().toISOString(),
-      note: "使用 QQQ PE 作为纳指100估值代理"
+      note: payload.ForwardPE ? "使用 QQQ Forward PE 作为纳指100估值代理" : "AlphaVantage 未返回 ForwardPE，使用 QQQ PE 备用"
     }
   };
 }
@@ -477,30 +486,65 @@ async function getFmpPe(): Promise<FetchOutcome<number>> {
   const apiKey = process.env.FMP_API_KEY;
   if (!apiKey) throw new Error("Missing FMP_API_KEY");
 
-  const symbol = process.env.FMP_PE_SYMBOL || "QQQ";
-  const query = new URLSearchParams({ symbol, apikey: apiKey });
-  const payload = await fetchJson<FmpQuote[] | FmpQuote>(`${FMP_BASE}/quote?${query.toString()}`, 1800);
-  const quote = Array.isArray(payload) ? payload[0] : payload;
-  const pe = Number(quote?.pe);
-  assertPositive(pe, `No FMP PE for ${symbol}`);
+  const symbol = process.env.FMP_FORWARD_PE_SYMBOL || process.env.FMP_PE_SYMBOL || "QQQ";
+  const quoteQuery = new URLSearchParams({ symbol, apikey: apiKey });
+  const quotePayload = await fetchJson<FmpQuote[] | FmpQuote>(`${FMP_BASE}/quote?${quoteQuery.toString()}`, 1800);
+  const quote = Array.isArray(quotePayload) ? quotePayload[0] : quotePayload;
+  const price = Number(quote?.price);
+  assertPositive(price, `No FMP price for ${symbol}`);
+
+  const estimateQuery = new URLSearchParams({
+    symbol,
+    period: "annual",
+    limit: "8",
+    apikey: apiKey
+  });
+  const estimates = await fetchJson<FmpAnalystEstimate[]>(`${FMP_BASE}/analyst-estimates?${estimateQuery.toString()}`, 86400);
+  const estimate = estimates.find((item) => {
+    const eps = Number(item.estimatedEpsAvg ?? item.epsAvg ?? item.epsavg ?? item.epsEstimatedAverage);
+    return Number.isFinite(eps) && eps > 0;
+  });
+  const forwardEps = Number(estimate?.estimatedEpsAvg ?? estimate?.epsAvg ?? estimate?.epsavg ?? estimate?.epsEstimatedAverage);
+  assertPositive(forwardEps, `No FMP forward EPS estimate for ${symbol}`);
+
+  const pe = price / forwardEps;
+  assertPositive(pe, `No FMP forward PE for ${symbol}`);
 
   return {
     data: pe,
     source: {
       key: "pe",
-      label: "纳指100动态PE",
+      label: "纳指100预期PE",
       value: pe,
-      source: `FMP:${symbol}`,
+      source: `FMP Forward:${symbol}`,
       status: "live",
-      asOf: quote?.timestamp ? new Date(quote.timestamp * 1000).toISOString() : new Date().toISOString(),
-      note: "使用 QQQ PE 作为纳指100估值代理"
+      asOf: estimate?.date ?? (quote?.timestamp ? new Date(quote.timestamp * 1000).toISOString() : new Date().toISOString()),
+      note: "用 FMP 价格 / 下一财年 EPS 预期计算 Forward PE"
     }
   };
 }
 
-function estimateNasdaqPe(ndx: number) {
+function getManualForwardPe(): FetchOutcome<number> {
+  const value = Number(process.env.NASDAQ100_FORWARD_PE);
+  assertPositive(value, "Missing NASDAQ100_FORWARD_PE");
+
+  return {
+    data: value,
+    source: {
+      key: "pe",
+      label: "纳指100预期PE",
+      value,
+      source: "Manual:NASDAQ100_FORWARD_PE",
+      status: "latest-valid",
+      asOf: new Date().toISOString(),
+      note: "手动录入的 Nasdaq100 Forward PE"
+    }
+  };
+}
+
+function estimateNasdaqForwardPe(ndx: number) {
   const normalized = ndx / 1000;
-  return Math.max(21, Math.min(38, normalized * 1.35));
+  return Math.max(20, Math.min(30, normalized * 0.9));
 }
 
 function fallbackOutcome(key: Exclude<MarketFieldKey, "ndx">, label: string, error: unknown): FetchOutcome<number> {
@@ -634,9 +678,9 @@ async function safeTreasuryYield() {
 
 async function safeNasdaqPe(ndx: number) {
   try {
-    return await firstAvailable<number>([() => getFmpPe(), () => getAlphaOverviewPe()]);
+    return await firstAvailable<number>([() => getFmpPe(), () => getAlphaOverviewPe(), () => Promise.resolve(getManualForwardPe())]);
   } catch {
-    return derivedOutcome("pe", "纳指100动态PE", estimateNasdaqPe(ndx), "NDX点位");
+    return derivedOutcome("pe", "纳指100预期PE", estimateNasdaqForwardPe(ndx), "NDX点位粗估Forward PE");
   }
 }
 

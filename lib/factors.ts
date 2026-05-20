@@ -42,7 +42,7 @@ export function buildFactorScores(input: {
   previousCopperGoldRatio: number;
   technicals: TechnicalState;
 }) {
-  const valuationScore = normalizeInverse(input.pe, 18, 38);
+  const valuationScore = normalizeInverse(input.pe, 18, 32);
   const complacencyPenalty = input.vix < 13 ? 20 : 0;
   const vixScore = clamp(normalizeDirect(input.vix, 12, 42) - complacencyPenalty);
   const trendDistance20 = normalizeDirect(input.technicals.sma20 ? input.technicals.sma20 / input.technicals.sma60 : 1, 0.96, 1.08);
@@ -60,10 +60,10 @@ export function buildFactorScores(input: {
   const factors: FactorScore[] = [
     {
       key: "valuation",
-      label: "PE估值因子",
+      label: "Forward PE估值因子",
       score: Math.round(valuationScore),
       value: `${input.pe.toFixed(1)}x`,
-      interpretation: input.pe > 32 ? "估值压力较高，安全边际偏薄" : input.pe < 23 ? "估值进入长期配置友好区间" : "估值处于中性区间"
+      interpretation: input.pe > 28 ? "预期估值压力较高，安全边际偏薄" : input.pe < 22 ? "预期估值进入长期配置友好区间" : "预期估值处于中性区间"
     },
     {
       key: "vix",

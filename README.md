@@ -20,7 +20,7 @@
 - 10Y：优先 FRED `DGS10`，失败后使用 FMP / Yahoo / CNBC
 - NQ、DXY、黄金、铜：优先 FMP 专业接口，失败后使用 Yahoo / CNBC / Stooq 免费延迟行情
 - 美联储利率、PMI：优先 FRED API 最近有效值
-- PE：优先 FMP `QQQ` PE，失败后使用 AlphaVantage；未配置时明确标记为 NDX 点位估算
+- PE：统一使用 Forward PE 口径；优先用 FMP 价格 / 下一财年 EPS 预期计算，失败后使用 AlphaVantage `ForwardPE`；未配置时可用 `NASDAQ100_FORWARD_PE` 手动录入，最后才标记为 NDX 点位粗估
 
 页面顶部状态含义：
 
@@ -37,18 +37,21 @@ FRED_API_KEY=
 POLYGON_API_KEY=
 FMP_API_KEY=
 ALPHAVANTAGE_API_KEY=
+NASDAQ100_FORWARD_PE=
 ```
 
 - `FRED_API_KEY`：改善 Fed Funds Rate、PMI 等宏观数据
 - `POLYGON_API_KEY`：改善 VIX / 指数类行情质量
 - `FMP_API_KEY`：改善 DXY、商品、估值类数据
 - `ALPHAVANTAGE_API_KEY`：估值类备用数据源
+- `NASDAQ100_FORWARD_PE`：当 API 不能返回 Forward PE 时，可手动填入可信来源的 Nasdaq100 Forward PE
 - 未配置时应用仍可运行，但页面会明确显示降级或估算提示
 
 可选符号覆盖：
 
 ```bash
 FMP_PE_SYMBOL=QQQ
+FMP_FORWARD_PE_SYMBOL=QQQ
 FMP_NQ_SYMBOL=NQUSD
 FMP_VIX_SYMBOL=^VIX
 FMP_DXY_SYMBOL=DXY

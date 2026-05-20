@@ -136,8 +136,8 @@ function getTriggerReason(data: DashboardData) {
 }
 
 function getValuationZone(pe: number) {
-  if (pe >= 32) return "偏贵 Expensive";
-  if (pe <= 23) return "偏低 Attractive";
+  if (pe >= 28) return "偏贵 Expensive";
+  if (pe <= 22) return "偏低 Attractive";
   return "中性 Neutral";
 }
 
@@ -152,15 +152,15 @@ function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail
 
   const details: Record<FactorScore["key"], FactorDetail> = {
     valuation: {
-      zh: "PE估值因子",
+      zh: "Forward PE估值因子",
       en: "Valuation Factor",
       zone: getValuationZone(snapshot.pe),
       rows: [
-        { label: "当前PE Current PE", value: `${snapshot.pe.toFixed(1)}x` },
+        { label: "预期PE Forward PE", value: `${snapshot.pe.toFixed(1)}x` },
         { label: "估值区间 Valuation Zone", value: getValuationZone(snapshot.pe) },
         { label: "分数 Score", value: `${factor.score}` }
       ],
-      note: "PE越高，估值压力越大，模型评分越低。"
+      note: "Forward PE越高，未来盈利预期下的估值压力越大，模型评分越低。"
     },
     vix: {
       zh: "VIX情绪因子",
@@ -266,7 +266,7 @@ function DcaPanel({ data }: { data: DashboardData }) {
         <span className="action-mode">{dcaEnglish[data.dcaAction]}</span>
         <p className="decision-copy">{getTriggerReason(data)}</p>
         <div className="action-meta">
-          <span>PE {data.snapshot.pe.toFixed(1)}x</span>
+          <span>Fwd PE {data.snapshot.pe.toFixed(1)}x</span>
           <span>VIX {data.snapshot.vix.toFixed(2)}</span>
           <span>RSI {data.technicals.rsi.toFixed(1)}</span>
           <span>DD {data.technicals.drawdown.toFixed(2)}%</span>
