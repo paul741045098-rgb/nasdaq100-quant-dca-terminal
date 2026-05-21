@@ -20,8 +20,8 @@ import {
 } from "recharts";
 import { DashboardData, DcaAction, FactorScore, MarketDataSource, RiskLevel } from "@/types/market";
 
-const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v3";
-const REFRESH_MS = 8 * 60 * 1000;
+const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v4";
+const REFRESH_MS = 5 * 60 * 1000;
 
 const riskColor: Record<RiskLevel, string> = {
   极危险: "#e26464",
@@ -566,7 +566,7 @@ export function Dashboard() {
           </section>
 
           <footer className="terminal-footer">
-            <span>8分钟自动刷新 · NDX使用日线收盘 · 专业源优先 / 免费源兜底</span>
+            <span>5分钟自动刷新 · 最新可用行情优先 · 专业源 / 免费源交叉校验</span>
             <span>{data.sources.slice(0, 5).join(" / ")}</span>
           </footer>
         </>

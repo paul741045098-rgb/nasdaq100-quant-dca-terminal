@@ -10,8 +10,8 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const revalidate = 0;
 
-const CACHE_KEY = "market-dashboard-v3";
-const CACHE_TTL = 8 * 60 * 1000;
+const CACHE_KEY = "market-dashboard-v4";
+const CACHE_TTL = 5 * 60 * 1000;
 const CORE_MARKET_KEYS = new Set(["ndx", "nq", "vix", "tenYearYield", "dxy", "gold", "copper"]);
 
 function getDataQuality(sources: MarketDataSource[], warnings: string[]): DataQuality {
@@ -30,7 +30,7 @@ export async function GET() {
     if (cached) {
       return NextResponse.json(cached, {
         headers: {
-          "Cache-Control": "public, s-maxage=480, stale-while-revalidate=120"
+          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=60"
         }
       });
     }
@@ -104,7 +104,7 @@ export async function GET() {
 
     return NextResponse.json(data, {
       headers: {
-        "Cache-Control": "public, s-maxage=480, stale-while-revalidate=120"
+        "Cache-Control": "public, s-maxage=300, stale-while-revalidate=60"
       }
     });
   } catch (error) {

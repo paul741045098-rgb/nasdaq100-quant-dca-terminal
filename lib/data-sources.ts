@@ -254,11 +254,18 @@ async function getNasdaqHistory(): Promise<FetchOutcome<PricePoint[]>> {
 }
 
 async function getNdxHistory(): Promise<FetchOutcome<PricePoint[]>> {
-  try {
-    return await getNasdaqHistory();
-  } catch {
-    return getYahooHistory("^NDX", "1y", "1d");
+  const results = await Promise.allSettled([getNasdaqHistory(), getYahooHistory("^NDX", "1y", "1d")]);
+  const candidates = results
+    .filter((result): result is PromiseFulfilledResult<FetchOutcome<PricePoint[]>> => result.status === "fulfilled")
+    .map((result) => result.value)
+    .sort((left, right) => Date.parse(right.source.asOf ?? "") - Date.parse(left.source.asOf ?? ""));
+
+  if (candidates.length > 0) {
+    return candidates[0];
   }
+
+  const reason = results.find((result): result is PromiseRejectedResult => result.status === "rejected")?.reason;
+  throw reason instanceof Error ? reason : new Error("No valid NDX daily close data");
 }
 
 async function getYahooQuote(input: QuoteInput & { yahooSymbol: string }): Promise<FetchOutcome<number>> {
@@ -596,6 +603,26 @@ async function firstAvailable<T>(tasks: Array<() => Promise<FetchOutcome<T>>>) {
   throw lastError instanceof Error ? lastError : new Error("All data providers failed");
 }
 
+function sourceTime(source: MarketDataSource) {
+  const timestamp = Date.parse(source.asOf ?? "");
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+async function newestAvailable<T>(tasks: Array<() => Promise<FetchOutcome<T>>>) {
+  const results = await Promise.allSettled(tasks.map((task) => task()));
+  const candidates = results
+    .filter((result): result is PromiseFulfilledResult<FetchOutcome<T>> => result.status === "fulfilled")
+    .map((result) => result.value)
+    .sort((left, right) => sourceTime(right.source) - sourceTime(left.source));
+
+  if (candidates.length > 0) {
+    return candidates[0];
+  }
+
+  const reason = results.find((result): result is PromiseRejectedResult => result.status === "rejected")?.reason;
+  throw reason instanceof Error ? reason : new Error("All data providers failed");
+}
+
 async function safeQuote(input: QuoteInput) {
   const tasks: Array<() => Promise<FetchOutcome<number>>> = [];
 
@@ -625,7 +652,7 @@ async function safeQuote(input: QuoteInput) {
   }
 
   try {
-    return await firstAvailable<number>(tasks);
+    return await newestAvailable<number>(tasks);
   } catch (error) {
     return fallbackOutcome(input.key, input.label, error);
   }
@@ -633,7 +660,7 @@ async function safeQuote(input: QuoteInput) {
 
 async function safeNasdaqFuture(ndx: number) {
   try {
-    return await firstAvailable<number>([
+    return await newestAvailable<number>([
       () =>
         getFmpQuote({
           key: "nq",
@@ -659,8 +686,9 @@ async function safeFred(input: { key: Exclude<MarketFieldKey, "ndx">; label: str
 
 async function safeTreasuryYield() {
   try {
-    return await firstAvailable<number>([
-      () => getFredLatest({ key: "tenYearYield", label: "10年期美债收益率", seriesId: "DGS10", limit: 14 }),
+    return await newestAvailable<number>([
+      () => getYahooQuote({ key: "tenYearYield", label: "10年期美债收益率", yahooSymbol: "^TNX", transform: (value) => (value > 20 ? value / 10 : value) }),
+      () => getCnbcQuote({ key: "tenYearYield", label: "10年期美债收益率", cnbcSymbol: "US10Y", transform: (value) => (value > 20 ? value / 10 : value) }),
       () =>
         getFmpQuote({
           key: "tenYearYield",
@@ -668,8 +696,7 @@ async function safeTreasuryYield() {
           fmpSymbol: process.env.FMP_TEN_YEAR_SYMBOL || "US10Y",
           transform: (value) => (value > 20 ? value / 10 : value)
         }),
-      () => getYahooQuote({ key: "tenYearYield", label: "10年期美债收益率", yahooSymbol: "^TNX", transform: (value) => (value > 20 ? value / 10 : value) }),
-      () => getCnbcQuote({ key: "tenYearYield", label: "10年期美债收益率", cnbcSymbol: "US10Y", transform: (value) => (value > 20 ? value / 10 : value) })
+      () => getFredLatest({ key: "tenYearYield", label: "10年期美债收益率", seriesId: "DGS10", limit: 14 })
     ]);
   } catch (error) {
     return fallbackOutcome("tenYearYield", "10年期美债收益率", error);
