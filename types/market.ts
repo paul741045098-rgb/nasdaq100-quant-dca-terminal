@@ -7,7 +7,8 @@ export type MarketRegime = "流动性行情" | "盈利驱动行情" | "避险行
 export type DataQuality = "live" | "partial" | "fallback";
 
 export type MarketFieldKey =
-  | "ndx"
+  | "ndxClose"
+  | "ndxLive"
   | "nq"
   | "vix"
   | "tenYearYield"
@@ -37,6 +38,10 @@ export interface PricePoint {
 
 export interface MarketSnapshot {
   ndx: number;
+  ndxClose: number;
+  ndxLive?: number;
+  ndxCloseAsOf?: string;
+  ndxLiveAsOf?: string;
   nq: number;
   vix: number;
   tenYearYield: number;

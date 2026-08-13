@@ -90,8 +90,10 @@ type FetchOutcome<T> = {
   warning?: string;
 };
 
+type NumericMarketFieldKey = Exclude<MarketFieldKey, "ndxClose" | "ndxLive">;
+
 type QuoteInput = {
-  key: Exclude<MarketFieldKey, "ndx">;
+  key: Exclude<MarketFieldKey, "ndxClose">;
   label: string;
   yahooSymbol?: string;
   cnbcSymbol?: string;
@@ -101,7 +103,7 @@ type QuoteInput = {
   transform?: (value: number) => number;
 };
 
-const fallbackNumbers: Record<Exclude<MarketFieldKey, "ndx">, number> = {
+const fallbackNumbers: Record<NumericMarketFieldKey, number> = {
   nq: 0,
   vix: 20,
   tenYearYield: 4.5,
@@ -193,8 +195,8 @@ export async function getYahooHistory(symbol: string, range = "1y", interval = "
   return {
     data,
     source: {
-      key: "ndx",
-      label: "NDX",
+      key: "ndxClose",
+      label: "NDX收盘",
       value: data[data.length - 1].close,
       source: `Yahoo Finance:${symbol}`,
       status: "close",
@@ -242,8 +244,8 @@ async function getNasdaqHistory(): Promise<FetchOutcome<PricePoint[]>> {
   return {
     data,
     source: {
-      key: "ndx",
-      label: "NDX",
+      key: "ndxClose",
+      label: "NDX收盘",
       value: data[data.length - 1].close,
       source: "Nasdaq Official:NDX",
       status: "close",
@@ -266,6 +268,35 @@ async function getNdxHistory(): Promise<FetchOutcome<PricePoint[]>> {
 
   const reason = results.find((result): result is PromiseRejectedResult => result.status === "rejected")?.reason;
   throw reason instanceof Error ? reason : new Error("No valid NDX daily close data");
+}
+
+async function safeNdxLive(ndxClose: number): Promise<FetchOutcome<number>> {
+  try {
+    return await newestAvailable<number>([
+      () =>
+        getPolygonIndexQuote({
+          key: "ndxLive",
+          label: "NDX实时",
+          polygonTicker: process.env.POLYGON_NDX_TICKER || "I:NDX"
+        }),
+      () => getYahooQuote({ key: "ndxLive", label: "NDX实时", yahooSymbol: "^NDX" }),
+      () => getCnbcQuote({ key: "ndxLive", label: "NDX实时", cnbcSymbol: ".NDX" })
+    ]);
+  } catch {
+    return {
+      data: ndxClose,
+      source: {
+        key: "ndxLive",
+        label: "NDX实时",
+        value: ndxClose,
+        source: "Fallback:NDX收盘",
+        status: "fallback",
+        asOf: new Date().toISOString(),
+        note: "NDX实时行情不可用，页面主值回退到最近收盘"
+      },
+      warning: "NDX实时行情当前无法获取，页面主值已回退到最近收盘。"
+    };
+  }
 }
 
 async function getYahooQuote(input: QuoteInput & { yahooSymbol: string }): Promise<FetchOutcome<number>> {
@@ -554,7 +585,7 @@ function estimateNasdaqForwardPe(ndx: number) {
   return Math.max(20, Math.min(30, normalized * 0.9));
 }
 
-function fallbackOutcome(key: Exclude<MarketFieldKey, "ndx">, label: string, error: unknown): FetchOutcome<number> {
+function fallbackOutcome(key: NumericMarketFieldKey, label: string, error: unknown): FetchOutcome<number> {
   const value = fallbackNumbers[key];
   const reason = error instanceof Error ? error.message : "数据源不可用";
 
@@ -608,6 +639,10 @@ function sourceTime(source: MarketDataSource) {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
+function isRatioPoint(point: { date: string; ratio: number } | null): point is { date: string; ratio: number } {
+  return Boolean(point) && Number.isFinite(point?.ratio) && Number(point?.ratio) > 0;
+}
+
 async function newestAvailable<T>(tasks: Array<() => Promise<FetchOutcome<T>>>) {
   const results = await Promise.allSettled(tasks.map((task) => task()));
   const candidates = results
@@ -623,7 +658,7 @@ async function newestAvailable<T>(tasks: Array<() => Promise<FetchOutcome<T>>>) 
   throw reason instanceof Error ? reason : new Error("All data providers failed");
 }
 
-async function safeQuote(input: QuoteInput) {
+async function safeQuote(input: QuoteInput & { key: NumericMarketFieldKey }) {
   const tasks: Array<() => Promise<FetchOutcome<number>>> = [];
 
   if (input.polygonTicker) {
@@ -676,7 +711,7 @@ async function safeNasdaqFuture(ndx: number) {
   }
 }
 
-async function safeFred(input: { key: Exclude<MarketFieldKey, "ndx">; label: string; seriesId: string; limit?: number }) {
+async function safeFred(input: { key: NumericMarketFieldKey; label: string; seriesId: string; limit?: number }) {
   try {
     return await getFredLatest(input);
   } catch (error) {
@@ -711,6 +746,54 @@ async function safeNasdaqPe(ndx: number) {
   }
 }
 
+async function getYahooRecentCloses(symbol: string, transform?: (value: number) => number) {
+  const result = await getYahooHistory(symbol, "10d", "1d");
+  return result.data.map((point) => ({
+    ...point,
+    close: transform ? transform(point.close) : point.close
+  }));
+}
+
+async function getCopperGoldRatios(currentCopper: number, currentGold: number): Promise<{
+  current: number;
+  previous: number;
+  warning?: string;
+}> {
+  const current = currentCopper / currentGold;
+
+  try {
+    const [copperHistory, goldHistory] = await Promise.all([
+      getYahooRecentCloses("HG=F", (value) => (value > 20 ? value / 100 : value)),
+      getYahooRecentCloses("GC=F")
+    ]);
+    const goldByDate = new Map(goldHistory.map((point) => [point.date, point.close]));
+    const matched = copperHistory
+      .map((copperPoint) => {
+        const goldClose = goldByDate.get(copperPoint.date);
+        return goldClose ? { date: copperPoint.date, ratio: copperPoint.close / goldClose } : null;
+      })
+      .filter(isRatioPoint);
+    const previous = matched.length >= 2 ? matched[matched.length - 2].ratio : matched.at(-1)?.ratio;
+
+    if (previous && Number.isFinite(previous) && previous > 0) {
+      return { current, previous };
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "铜金历史数据源不可用";
+    return {
+      current,
+      previous: current,
+      warning: `铜金比历史动量当前无法获取，宏观铜金动量按中性处理；原因：${reason}`
+    };
+  }
+
+  return {
+    current,
+    previous: current,
+    warning: "铜金比历史动量当前有效样本不足，宏观铜金动量按中性处理。"
+  };
+}
+
 function sourceList(dataSources: Record<MarketFieldKey, MarketDataSource>) {
   return Object.values(dataSources).map((source) => `${source.label}: ${source.source} (${source.status})`);
 }
@@ -720,10 +803,11 @@ export async function collectMarketData() {
 
   const history = await getNdxHistory();
   const ndxHistory = history.data;
-  const ndx = ndxHistory[ndxHistory.length - 1].close;
+  const ndxClose = ndxHistory[ndxHistory.length - 1].close;
 
-  const [nq, vix, tnx, dxy, gold, copper, fedRate, pmi, pe] = await Promise.all([
-    safeNasdaqFuture(ndx),
+  const [ndxLive, nq, vix, tnx, dxy, gold, copper, fedRate, pmi, pe] = await Promise.all([
+    safeNdxLive(ndxClose),
+    safeNasdaqFuture(ndxClose),
     safeQuote({
       key: "vix",
       label: "VIX恐慌指数",
@@ -760,11 +844,12 @@ export async function collectMarketData() {
     }),
     safeFred({ key: "fedRate", label: "美联储利率", seriesId: "DFF", limit: 30 }),
     safeFred({ key: "pmi", label: "PMI", seriesId: "NAPM", limit: 18 }),
-    safeNasdaqPe(ndx)
+    safeNasdaqPe(ndxClose)
   ]);
 
   const dataSources: Record<MarketFieldKey, MarketDataSource> = {
-    ndx: history.source,
+    ndxClose: history.source,
+    ndxLive: ndxLive.source,
     nq: nq.source,
     vix: vix.source,
     tenYearYield: tnx.source,
@@ -776,14 +861,19 @@ export async function collectMarketData() {
     pe: pe.source
   };
 
-  [nq, vix, tnx, dxy, gold, copper, fedRate, pmi, pe].forEach((item) => {
+  [ndxLive, nq, vix, tnx, dxy, gold, copper, fedRate, pmi, pe].forEach((item) => {
     if (item.warning) warnings.push(item.warning);
   });
 
-  const copperGoldRatio = copper.data / gold.data;
+  const copperGoldRatios = await getCopperGoldRatios(copper.data, gold.data);
+  if (copperGoldRatios.warning) warnings.push(copperGoldRatios.warning);
 
   const snapshot: MarketSnapshot = {
-    ndx,
+    ndx: ndxLive.source.status === "fallback" ? ndxClose : ndxLive.data,
+    ndxClose,
+    ndxLive: ndxLive.source.status === "fallback" ? undefined : ndxLive.data,
+    ndxCloseAsOf: history.source.asOf,
+    ndxLiveAsOf: ndxLive.source.status === "fallback" ? undefined : ndxLive.source.asOf,
     nq: nq.data,
     vix: vix.data,
     tenYearYield: tnx.data,
@@ -793,7 +883,7 @@ export async function collectMarketData() {
     fedRate: fedRate.data,
     pmi: pmi.data,
     pe: pe.data,
-    copperGoldRatio,
+    copperGoldRatio: copperGoldRatios.current,
     updatedAt: new Date().toISOString()
   };
 
@@ -802,6 +892,7 @@ export async function collectMarketData() {
     ndxHistory,
     dataSources,
     sources: sourceList(dataSources),
-    warnings
+    warnings,
+    previousCopperGoldRatio: copperGoldRatios.previous
   };
 }

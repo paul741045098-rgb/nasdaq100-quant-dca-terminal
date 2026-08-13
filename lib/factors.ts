@@ -5,9 +5,9 @@ export function calculateCompositeScore(factors: FactorScore[]) {
   const scoreByKey = new Map(factors.map((factor) => [factor.key, factor.score]));
 
   return Math.round(
-    (scoreByKey.get("valuation") ?? 50) * 0.22 +
-      (scoreByKey.get("vix") ?? 50) * 0.18 +
-      (scoreByKey.get("trend") ?? 50) * 0.2 +
+    (scoreByKey.get("valuation") ?? 50) * 0.18 +
+      (scoreByKey.get("vix") ?? 50) * 0.14 +
+      (scoreByKey.get("trend") ?? 50) * 0.28 +
       (scoreByKey.get("macro") ?? 50) * 0.22 +
       (scoreByKey.get("drawdown") ?? 50) * 0.18
   );
@@ -15,7 +15,7 @@ export function calculateCompositeScore(factors: FactorScore[]) {
 
 export function getRiskLevel(score: number): RiskLevel {
   if (score <= 20) return "极危险";
-  if (score <= 40) return "偏危险";
+  if (score <= 35) return "偏危险";
   if (score <= 60) return "中性";
   if (score <= 80) return "偏安全";
   return "安全";
@@ -23,13 +23,27 @@ export function getRiskLevel(score: number): RiskLevel {
 
 export function getDcaMultiplier(score: number): DcaAction {
   if (score <= 20) return "暂停定投";
-  if (score <= 40) return "0.5倍";
+  if (score <= 35) return "0.5倍";
   if (score <= 60) return "1倍";
   if (score <= 80) return "1.5倍";
   return "2倍";
 }
 
 export const getDcaAction = getDcaMultiplier;
+
+function scoreVixForDca(vix: number) {
+  if (vix < 12) return 25;
+  if (vix < 16) return 30 + normalizeDirect(vix, 12, 16) * 0.2;
+  if (vix < 24) return 50 + normalizeDirect(vix, 16, 24) * 0.25;
+  if (vix < 35) return 75 + normalizeDirect(vix, 24, 35) * 0.2;
+  return 90;
+}
+
+function scoreDrawdownForDca(drawdown: number) {
+  const depth = Math.abs(drawdown);
+  if (depth < 2) return 20;
+  return clamp(20 + normalizeDirect(depth, 2, 25) * 0.75);
+}
 
 export function buildFactorScores(input: {
   pe: number;
@@ -43,8 +57,7 @@ export function buildFactorScores(input: {
   technicals: TechnicalState;
 }) {
   const valuationScore = normalizeInverse(input.pe, 18, 32);
-  const complacencyPenalty = input.vix < 13 ? 20 : 0;
-  const vixScore = clamp(normalizeDirect(input.vix, 12, 42) - complacencyPenalty);
+  const vixScore = scoreVixForDca(input.vix);
   const trendDistance20 = normalizeDirect(input.technicals.sma20 ? input.technicals.sma20 / input.technicals.sma60 : 1, 0.96, 1.08);
   const rsiScore = input.technicals.rsi > 78 ? 25 : input.technicals.rsi < 35 ? 72 : normalizeDirect(input.technicals.rsi, 35, 68);
   const macdScore = input.technicals.macd >= input.technicals.macdSignal ? 68 : 38;
@@ -55,7 +68,7 @@ export function buildFactorScores(input: {
   const pmiScore = normalizeDirect(input.pmi, 45, 55);
   const copperGoldMomentum = normalizeDirect(input.copperGoldRatio / input.previousCopperGoldRatio, 0.94, 1.05);
   const macroScore = average([yieldScore, fedScore, dxyScore, pmiScore, copperGoldMomentum]);
-  const drawdownScore = normalizeDirect(Math.abs(input.technicals.drawdown), 0, 35);
+  const drawdownScore = scoreDrawdownForDca(input.technicals.drawdown);
 
   const factors: FactorScore[] = [
     {
@@ -70,7 +83,7 @@ export function buildFactorScores(input: {
       label: "VIX情绪因子",
       score: Math.round(vixScore),
       value: input.vix.toFixed(2),
-      interpretation: input.vix < 13 ? "市场情绪偏乐观，风险补偿不足" : input.vix > 28 ? "恐慌抬升，长期定投补偿改善" : "情绪处于可交易区间"
+      interpretation: input.vix < 13 ? "情绪偏满，暂时不适合加速" : input.vix > 28 ? "恐慌抬升，长期定投补偿改善" : "情绪处于可交易区间"
     },
     {
       key: "trend",
@@ -91,7 +104,7 @@ export function buildFactorScores(input: {
       label: "回撤因子",
       score: Math.round(drawdownScore),
       value: `${input.technicals.drawdown.toFixed(2)}%`,
-      interpretation: Math.abs(input.technicals.drawdown) > 15 ? "回撤释放风险，长期定投赔率提升" : "指数距离高点较近，安全边际不足"
+      interpretation: Math.abs(input.technicals.drawdown) > 15 ? "回撤释放风险，长期定投赔率提升" : "回撤不深，适合控制节奏而不是加速"
     }
   ];
 

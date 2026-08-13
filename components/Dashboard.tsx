@@ -13,6 +13,7 @@ import {
   PolarAngleAxis,
   RadialBar,
   RadialBarChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -20,7 +21,7 @@ import {
 } from "recharts";
 import { DashboardData, DcaAction, FactorScore, MarketDataSource, RiskLevel } from "@/types/market";
 
-const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v4";
+const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v5";
 const REFRESH_MS = 5 * 60 * 1000;
 
 const riskColor: Record<RiskLevel, string> = {
@@ -61,6 +62,12 @@ const sourceStatusLabel: Record<MarketDataSource["status"], string> = {
   "latest-valid": "最新有效",
   derived: "估算",
   fallback: "降级"
+};
+
+const dataQualityLabel: Record<DashboardData["dataQuality"], string> = {
+  live: "数据正常",
+  partial: "部分降级",
+  fallback: "数据降级"
 };
 
 type FactorDetail = {
@@ -115,8 +122,8 @@ function saveCachedDashboard(data: DashboardData) {
 
 function getScoreConclusion(score: number) {
   if (score <= 20) return "风险收益比显著偏低，建议暂停定投并等待更高安全边际。";
-  if (score <= 40) return "当前风险收益比偏低，建议降低定投强度。";
-  if (score <= 60) return "市场信号分歧较大，适合保持标准节奏。";
+  if (score <= 35) return "当前赔率偏弱，适合降低节奏，等待更好的买点。";
+  if (score <= 60) return "趋势和风险补偿都不极端，适合保持基础节奏。";
   if (score <= 80) return "安全边际有所改善，可适度提高定投强度。";
   return "风险补偿较充分，适合执行更积极的长期累积。";
 }
@@ -125,14 +132,28 @@ function getTriggerReason(data: DashboardData) {
   const factor = (key: FactorScore["key"]) => data.factors.find((item) => item.key === key)?.score ?? 50;
   const reasons = [
     factor("valuation") < 45 ? "估值偏高" : "",
-    factor("vix") < 45 ? "情绪过热" : "",
+    factor("vix") < 35 ? "情绪偏满" : factor("vix") >= 65 ? "恐慌补偿抬升" : "",
     factor("trend") >= 60 ? "趋势未破" : factor("trend") < 40 ? "趋势转弱" : "",
     factor("macro") < 45 ? "宏观承压" : "",
-    factor("drawdown") < 45 ? "回撤不足" : factor("drawdown") >= 65 ? "回撤释放" : ""
+    factor("drawdown") < 35 ? "回撤不深" : factor("drawdown") >= 65 ? "回撤释放" : ""
   ].filter(Boolean);
 
   if (reasons.length === 0) return "五因子信号处于均衡状态，适合按纪律执行。";
   return `${reasons.slice(0, 3).join(" + ")}，对应当前${data.dcaAction}指令。`;
+}
+
+function getFactorTone(score: number) {
+  if (score >= 60) return "support";
+  if (score < 40) return "pressure";
+  return "neutral";
+}
+
+function isDerivedPe(data: DashboardData) {
+  return data.dataSources.pe?.status === "derived";
+}
+
+function getNdxDisplayMode(data: DashboardData) {
+  return data.snapshot.ndxLive ? "实时/延迟" : "最近收盘";
 }
 
 function getValuationZone(pe: number) {
@@ -156,11 +177,13 @@ function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail
       en: "Valuation Factor",
       zone: getValuationZone(snapshot.pe),
       rows: [
-        { label: "预期PE Forward PE", value: `${snapshot.pe.toFixed(1)}x` },
+        { label: "预期PE Forward PE", value: `${snapshot.pe.toFixed(1)}x${isDerivedPe(data) ? "（估算）" : ""}` },
         { label: "估值区间 Valuation Zone", value: getValuationZone(snapshot.pe) },
         { label: "分数 Score", value: `${factor.score}` }
       ],
-      note: "Forward PE越高，未来盈利预期下的估值压力越大，模型评分越低。"
+      note: isDerivedPe(data)
+        ? "当前 Forward PE 来自点位粗估，只作兜底参考，不按真实估值表述。"
+        : "Forward PE越高，未来盈利预期下的估值压力越大，模型评分越低。"
     },
     vix: {
       zh: "VIX情绪因子",
@@ -171,7 +194,7 @@ function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail
         { label: "情绪状态 Market Sentiment", value: getSentimentZone(snapshot.vix) },
         { label: "分数 Score", value: `${factor.score}` }
       ],
-      note: "VIX过低代表市场过度乐观，风险补偿不足。"
+      note: "VIX偏低时不再直接判定为高风险，只提示不适合加速；恐慌抬升时，长期买入补偿会改善。"
     },
     trend: {
       zh: "趋势因子",
@@ -183,7 +206,7 @@ function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail
         { label: "MA60 60-Day Moving Average", value: formatNumber(technicals.sma60, 0) },
         { label: "分数 Score", value: `${factor.score}` }
       ],
-      note: "趋势因子用于判断指数是否仍处于多头结构。"
+      note: `趋势因子基于最近收盘价计算，收盘日为 ${snapshot.ndxCloseAsOf ?? "N/A"}。`
     },
     macro: {
       zh: "宏观因子",
@@ -206,7 +229,7 @@ function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail
         { label: "距离高点 Distance from High", value: `${Math.abs(technicals.drawdown).toFixed(2)}%` },
         { label: "分数 Score", value: `${factor.score}` }
       ],
-      note: "回撤越深，长期定投性价比越高。"
+      note: "回撤越深，长期定投性价比越高；回撤不深时，更适合维持基础节奏，不急着加速。"
     }
   };
 
@@ -219,6 +242,15 @@ function TitlePair({ zh, en }: { zh: string; en: string }) {
       <span>{zh}</span>
       <small>{en}</small>
     </span>
+  );
+}
+
+function SectionHeader({ title, note }: { title: string; note: string }) {
+  return (
+    <div className="section-header">
+      <h2>{title}</h2>
+      <span>{note}</span>
+    </div>
   );
 }
 
@@ -266,7 +298,7 @@ function DcaPanel({ data }: { data: DashboardData }) {
         <span className="action-mode">{dcaEnglish[data.dcaAction]}</span>
         <p className="decision-copy">{getTriggerReason(data)}</p>
         <div className="action-meta">
-          <span>Fwd PE {data.snapshot.pe.toFixed(1)}x</span>
+          <span>Fwd PE {data.snapshot.pe.toFixed(1)}x{isDerivedPe(data) ? " 估算" : ""}</span>
           <span>VIX {data.snapshot.vix.toFixed(2)}</span>
           <span>RSI {data.technicals.rsi.toFixed(1)}</span>
           <span>DD {data.technicals.drawdown.toFixed(2)}%</span>
@@ -291,6 +323,28 @@ function AssessmentPanel({ data }: { data: DashboardData }) {
           ))}
         </div>
       )}
+    </section>
+  );
+}
+
+function StrategyStrip({ data }: { data: DashboardData }) {
+  return (
+    <section className="strategy-strip">
+      <div>
+        <span>执行口径</span>
+        <b>{data.dcaAction}</b>
+        <small>{getScoreConclusion(data.totalScore)}</small>
+      </div>
+      <div>
+        <span>加速条件</span>
+        <b>等回撤 / 等波动</b>
+        <small>分数站上 60 后，再考虑提高定投强度。</small>
+      </div>
+      <div>
+        <span>数据质量</span>
+        <b>{dataQualityLabel[data.dataQuality]}</b>
+        <small>{data.warnings.length ? `有 ${data.warnings.length} 条数据提示，已在下方列出。` : "主要数据源正常。"}</small>
+      </div>
     </section>
   );
 }
@@ -332,7 +386,7 @@ function FactorCard({ factor, data }: { factor: FactorScore; data: DashboardData
   const detail = getFactorDetail(factor, data);
 
   return (
-    <article className="factor-card">
+    <article className={`factor-card ${getFactorTone(factor.score)}`}>
       <div className="factor-top">
         <TitlePair zh={detail.zh} en={detail.en} />
         <b style={{ color: factorColor[factor.key] }}>{factor.score}</b>
@@ -355,10 +409,13 @@ function FactorCard({ factor, data }: { factor: FactorScore; data: DashboardData
 
 function FactorGrid({ data }: { data: DashboardData }) {
   return (
-    <section className="factor-grid">
-      {data.factors.map((factor) => (
-        <FactorCard data={data} factor={factor} key={factor.key} />
-      ))}
+    <section className="section-block">
+      <SectionHeader title="五因子拆解" note="先看压力项，再看支撑项。" />
+      <div className="factor-grid">
+        {data.factors.map((factor) => (
+          <FactorCard data={data} factor={factor} key={factor.key} />
+        ))}
+      </div>
     </section>
   );
 }
@@ -389,7 +446,10 @@ function TrendCharts({ data }: { data: DashboardData }) {
             <XAxis dataKey="date" tick={{ fill: "#7f91ad", fontSize: 11 }} minTickGap={34} />
             <YAxis yAxisId="left" tick={{ fill: "#7f91ad", fontSize: 11 }} domain={["dataMin", "dataMax"]} />
             <YAxis yAxisId="right" orientation="right" tick={{ fill: "#7f91ad", fontSize: 11 }} domain={[0, 100]} />
-            <Tooltip contentStyle={{ background: "#07152c", border: "1px solid rgba(110, 144, 196, 0.28)", color: "#dce8f8" }} />
+            <Tooltip contentStyle={{ background: "#ffffff", border: "1px solid rgba(47, 64, 86, 0.14)", color: "#172033" }} />
+            <ReferenceLine yAxisId="right" y={35} stroke="#ef7b72" strokeDasharray="4 4" />
+            <ReferenceLine yAxisId="right" y={60} stroke="#d5a12f" strokeDasharray="4 4" />
+            <ReferenceLine yAxisId="right" y={80} stroke="#2eaa88" strokeDasharray="4 4" />
             <Area yAxisId="right" type="monotone" dataKey="score" stroke="#66c7e6" fill="url(#scoreFill)" name="Score" />
             <Line yAxisId="left" type="monotone" dataKey="close" stroke="#d9c46b" strokeWidth={2} dot={false} name="NDX" />
           </AreaChart>
@@ -406,7 +466,7 @@ function TrendCharts({ data }: { data: DashboardData }) {
             <CartesianGrid stroke="rgba(93, 122, 170, 0.18)" horizontal={false} />
             <XAxis type="number" domain={[0, 100]} tick={{ fill: "#7f91ad", fontSize: 11 }} />
             <YAxis type="category" dataKey="name" tick={{ fill: "#b9c7dc", fontSize: 12 }} width={58} />
-            <Tooltip contentStyle={{ background: "#07152c", border: "1px solid rgba(110, 144, 196, 0.28)", color: "#dce8f8" }} />
+            <Tooltip contentStyle={{ background: "#ffffff", border: "1px solid rgba(47, 64, 86, 0.14)", color: "#172033" }} />
             <Bar dataKey="score" radius={[0, 5, 5, 0]}>
               {factorChartData.map((entry) => (
                 <Cell key={entry.name} fill={entry.fill} />
@@ -453,7 +513,7 @@ function DrawdownPanel({ data }: { data: DashboardData }) {
           <CartesianGrid stroke="rgba(93, 122, 170, 0.18)" vertical={false} />
           <XAxis dataKey="date" tick={{ fill: "#7f91ad", fontSize: 11 }} minTickGap={30} />
           <YAxis tick={{ fill: "#7f91ad", fontSize: 11 }} />
-          <Tooltip contentStyle={{ background: "#07152c", border: "1px solid rgba(110, 144, 196, 0.28)", color: "#dce8f8" }} />
+          <Tooltip contentStyle={{ background: "#ffffff", border: "1px solid rgba(47, 64, 86, 0.14)", color: "#172033" }} />
           <Line type="monotone" dataKey="drawdown" stroke="#e99458" strokeWidth={2} dot={false} name="Drawdown %" />
         </LineChart>
       </ResponsiveContainer>
@@ -464,9 +524,10 @@ function DrawdownPanel({ data }: { data: DashboardData }) {
 function Header({ data, loading, onRefresh }: { data: DashboardData | null; loading: boolean; onRefresh: () => void }) {
   return (
     <header className="terminal-header">
-      <div>
-        <span className="eyebrow">NASDAQ100 QUANT DCA TERMINAL</span>
-        <h1>纳指100五因子量化定投终端</h1>
+      <div className="header-copy">
+        <span className="eyebrow">NASDAQ100 DCA MODEL</span>
+        <h1>纳指100定投温度计</h1>
+        <p>用估值、波动、趋势、宏观和回撤，把今天该不该加速说清楚。</p>
       </div>
       <div className="header-actions">
         <span>{data ? `更新 ${formatTime(data.snapshot.updatedAt)}` : "等待数据"}</span>
@@ -520,7 +581,8 @@ export function Dashboard() {
   const metrics = useMemo(() => {
     if (!data) return [];
     return [
-      { label: "NDX", value: formatNumber(data.snapshot.ndx, 2), sub: "Nasdaq100 Close" },
+      { label: "NDX", value: formatNumber(data.snapshot.ndx, 2), sub: getNdxDisplayMode(data) },
+      { label: "NDX CLOSE", value: formatNumber(data.snapshot.ndxClose, 2), sub: data.snapshot.ndxCloseAsOf ?? "Close basis" },
       { label: "NQ FUT", value: formatNumber(data.snapshot.nq, 2), sub: "Nasdaq Futures" },
       { label: "VIX", value: formatNumber(data.snapshot.vix, 2), sub: "Volatility Index" },
       { label: "US10Y", value: `${formatNumber(data.snapshot.tenYearYield, 2)}%`, sub: "Treasury Yield" },
@@ -549,6 +611,8 @@ export function Dashboard() {
             <DcaPanel data={data} />
             <AssessmentPanel data={data} />
           </section>
+
+          <StrategyStrip data={data} />
 
           <section className="metrics-grid">
             {metrics.map((metric) => (

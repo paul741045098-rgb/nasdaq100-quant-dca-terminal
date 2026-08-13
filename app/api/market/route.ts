@@ -10,9 +10,9 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const revalidate = 0;
 
-const CACHE_KEY = "market-dashboard-v4";
+const CACHE_KEY = "market-dashboard-v5";
 const CACHE_TTL = 5 * 60 * 1000;
-const CORE_MARKET_KEYS = new Set(["ndx", "nq", "vix", "tenYearYield", "dxy", "gold", "copper"]);
+const CORE_MARKET_KEYS = new Set(["ndxClose", "nq", "vix", "tenYearYield", "dxy", "gold", "copper"]);
 
 function getDataQuality(sources: MarketDataSource[], warnings: string[]): DataQuality {
   const hasCoreFallback = sources.some((source) => CORE_MARKET_KEYS.has(source.key) && source.status === "fallback");
@@ -39,8 +39,7 @@ export async function GET() {
     const closes = market.ndxHistory.map((point) => point.close);
     const macdState = macd(closes);
     const drawdownState = maxDrawdownFromHigh(market.ndxHistory);
-    const previousCopperGoldRatio =
-      market.ndxHistory.length > 5 ? market.snapshot.copperGoldRatio * (1 + Math.sin(closes.length / 10) * 0.015) : market.snapshot.copperGoldRatio;
+    const previousCopperGoldRatio = market.previousCopperGoldRatio;
 
     const technicals = {
       sma20: sma(closes, 20),

@@ -83,12 +83,22 @@ export function rollingHistoryScore(series: PricePoint[], vix = 20) {
     const localHigh = Math.max(...partial.map((item) => item.close));
     const drawdown = localHigh > 0 ? ((point.close - localHigh) / localHigh) * 100 : 0;
     const trend = index > 20 ? normalizeDirect(point.close / sma(partial.map((item) => item.close), 20), 0.94, 1.06) : 50;
-    const drawdownScore = normalizeDirect(Math.abs(drawdown), 0, 35);
-    const vixScore = vix < 13 ? 35 : normalizeDirect(vix, 12, 42);
+    const drawdownDepth = Math.abs(drawdown);
+    const drawdownScore = drawdownDepth < 2 ? 20 : clamp(20 + normalizeDirect(drawdownDepth, 2, 25) * 0.75);
+    const vixScore =
+      vix < 12
+        ? 25
+        : vix < 16
+          ? 30 + normalizeDirect(vix, 12, 16) * 0.2
+          : vix < 24
+            ? 50 + normalizeDirect(vix, 16, 24) * 0.25
+            : vix < 35
+              ? 75 + normalizeDirect(vix, 24, 35) * 0.2
+              : 90;
 
     return {
       ...point,
-      score: Math.round(clamp(trend * 0.35 + drawdownScore * 0.4 + vixScore * 0.25)),
+      score: Math.round(clamp(trend * 0.45 + drawdownScore * 0.3 + vixScore * 0.25)),
       drawdown: Number(drawdown.toFixed(2)),
       vix
     };

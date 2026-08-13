@@ -16,6 +16,11 @@ function riskLabel(level: RiskLevel) {
   return level === "安全" ? "安全区间" : `${level}区间`;
 }
 
+function degradedMacroNote(data: Omit<DashboardData, "aiReport">) {
+  const hasMacroFallback = data.dataSources.fedRate?.status === "fallback" || data.dataSources.pmi?.status === "fallback";
+  return hasMacroFallback ? "Fed或PMI存在降级值，宏观分数先按部分可信处理。" : "";
+}
+
 export function generateDailyAssessment(data: Omit<DashboardData, "aiReport">) {
   const valuation = factor(data.factors, "valuation");
   const vix = factor(data.factors, "vix");
@@ -25,13 +30,14 @@ export function generateDailyAssessment(data: Omit<DashboardData, "aiReport">) {
 
   const drags = [
     valuation < 45 ? "Forward PE估值压力较高" : "",
-    vix < 45 ? "市场情绪偏乐观，风险补偿不足" : "",
+    vix < 35 ? "市场情绪偏满，暂时不适合加速" : "",
     macro < 45 ? "利率或美元环境形成压力" : "",
-    drawdown < 45 ? "指数距离高点较近，安全边际不足" : ""
+    drawdown < 35 ? "指数回撤不深，买入节奏需要控制" : ""
   ].filter(Boolean);
 
   const supports = [
     trend >= 60 ? "趋势结构尚未破坏" : "",
+    vix >= 55 ? "波动补偿有所回升" : "",
     drawdown >= 65 ? "回撤已提升长期投入赔率" : "",
     macro >= 60 ? "宏观流动性压力相对可控" : ""
   ].filter(Boolean);
@@ -39,13 +45,14 @@ export function generateDailyAssessment(data: Omit<DashboardData, "aiReport">) {
   const mainRisk = drags.length ? drags.slice(0, 2).join("，") : "五因子未出现单一极端拖累";
   const supportText = supports.length ? supports.slice(0, 2).join("，") : "趋势与宏观信号仍需继续确认";
   const nextSignal =
-    data.totalScore <= 40
-      ? "等待VIX回升、估值回落或指数出现有效回撤后再提高投入强度"
+    data.totalScore <= 35
+      ? "VIX能否回升、估值能否回落，或者指数是否出现有效回撤"
       : data.totalScore <= 60
-        ? "观察MA20能否重新上穿MA60，以及美元和美债收益率是否回落"
-        : "继续跟踪VIX是否过低、RSI是否过热，防止追涨阶段风险补偿下降";
+        ? "趋势能否维持，以及美元和美债收益率是否继续缓和"
+        : "VIX和RSI是否继续过热，避免在快速上涨后追得太急";
+  const dataNote = degradedMacroNote(data);
 
-  return `今日NDX综合评分为${data.totalScore}分，处于${riskLabel(data.riskLevel)}。主要压力来自${mainRisk}；同时${supportText}。当前更适合${dcaPhrase[data.dcaAction]}，不宜一次性大幅加仓。下一步重点观察${nextSignal}。`;
+  return `今日NDX综合评分为${data.totalScore}分，处于${riskLabel(data.riskLevel)}。主要压力来自${mainRisk}；同时${supportText}。当前更适合${dcaPhrase[data.dcaAction]}，保持基础节奏，不追着一次性加仓。${dataNote ? `${dataNote}` : ""}下一步重点观察${nextSignal}。`;
 }
 
 export const generateAiReport = generateDailyAssessment;
