@@ -13,7 +13,6 @@ import {
   PolarAngleAxis,
   RadialBar,
   RadialBarChart,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -21,7 +20,7 @@ import {
 } from "recharts";
 import { DashboardData, DcaAction, FactorScore, MarketDataSource, RiskLevel } from "@/types/market";
 
-const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v5";
+const LOCAL_CACHE_KEY = "nasdaq-five-factor-cache-v6";
 const REFRESH_MS = 5 * 60 * 1000;
 
 const riskColor: Record<RiskLevel, string> = {
@@ -33,12 +32,14 @@ const riskColor: Record<RiskLevel, string> = {
 };
 
 const riskEnglish: Record<RiskLevel, string> = {
-  极危险: "Extreme Risk",
-  偏危险: "High Risk",
+  极危险: "Very Low",
+  偏危险: "Low",
   中性: "Neutral",
-  偏安全: "Moderately Safe",
-  安全: "Safe"
+  偏安全: "High",
+  安全: "Very High"
 };
+
+const signalLabel: Record<RiskLevel, string> = { 极危险: "吸引力很低", 偏危险: "吸引力较低", 中性: "吸引力中性", 偏安全: "吸引力较高", 安全: "吸引力很高" };
 
 const dcaEnglish: Record<DcaAction, string> = {
   暂停定投: "Pause",
@@ -61,7 +62,9 @@ const sourceStatusLabel: Record<MarketDataSource["status"], string> = {
   close: "收盘",
   "latest-valid": "最新有效",
   derived: "估算",
-  fallback: "降级"
+  fallback: "降级",
+  missing: "缺数据",
+  delayed: "延迟或收盘"
 };
 
 const dataQualityLabel: Record<DashboardData["dataQuality"], string> = {
@@ -85,8 +88,16 @@ function formatNumber(value: number, digits = 2) {
   }).format(value);
 }
 
+function marketValue(source: MarketDataSource, digits = 2, unit = "") {
+  if (source.value == null || source.status === "fallback" || source.status === "missing") return "缺数据";
+  const figure = `${formatNumber(source.value, digits)}${unit}`;
+  return source.status === "derived" ? `${figure}（估算）` : figure;
+}
+
 function formatTime(value?: string) {
   if (!value) return "N/A";
+  if (/^\d{4}-\d{2}(?:-\d{2})?$/.test(value)) return value;
+  if (!Number.isFinite(Date.parse(value))) return "时间未知";
   return new Intl.DateTimeFormat("zh-CN", {
     month: "2-digit",
     day: "2-digit",
@@ -120,7 +131,8 @@ function saveCachedDashboard(data: DashboardData) {
   );
 }
 
-function getScoreConclusion(score: number) {
+function getScoreConclusion(score: number | null) {
+  if (score == null) return "缺少可靠输入，不生成综合分或倍率。";
   if (score <= 20) return "风险收益比显著偏低，建议暂停定投并等待更高安全边际。";
   if (score <= 35) return "当前赔率偏弱，适合降低节奏，等待更好的买点。";
   if (score <= 60) return "趋势和风险补偿都不极端，适合保持基础节奏。";
@@ -129,6 +141,7 @@ function getScoreConclusion(score: number) {
 }
 
 function getTriggerReason(data: DashboardData) {
+  if (data.dcaAction == null) return "这是数据不足，不是暂停定投信号。";
   const factor = (key: FactorScore["key"]) => data.factors.find((item) => item.key === key)?.score ?? 50;
   const reasons = [
     factor("valuation") < 45 ? "估值偏高" : "",
@@ -142,27 +155,26 @@ function getTriggerReason(data: DashboardData) {
   return `${reasons.slice(0, 3).join(" + ")}，对应当前${data.dcaAction}指令。`;
 }
 
-function getFactorTone(score: number) {
+function getFactorTone(score: number | null) {
+  if (score == null) return "neutral";
   if (score >= 60) return "support";
   if (score < 40) return "pressure";
   return "neutral";
-}
-
-function isDerivedPe(data: DashboardData) {
-  return data.dataSources.pe?.status === "derived";
 }
 
 function getNdxDisplayMode(data: DashboardData) {
   return data.snapshot.ndxLive ? "实时/延迟" : "最近收盘";
 }
 
-function getValuationZone(pe: number) {
+function getValuationZone(pe: number | null) {
+  if (pe == null) return "缺数据";
   if (pe >= 28) return "偏贵 Expensive";
   if (pe <= 22) return "偏低 Attractive";
   return "中性 Neutral";
 }
 
-function getSentimentZone(vix: number) {
+function getSentimentZone(vix: number | null) {
+  if (vix == null) return "缺数据";
   if (vix < 13) return "过度乐观 Complacent";
   if (vix > 28) return "恐慌 Fearful";
   return "中性 Balanced";
@@ -177,22 +189,22 @@ function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail
       en: "Valuation Factor",
       zone: getValuationZone(snapshot.pe),
       rows: [
-        { label: "预期PE Forward PE", value: `${snapshot.pe.toFixed(1)}x${isDerivedPe(data) ? "（估算）" : ""}` },
+        { label: "预期PE Forward PE", value: snapshot.pe == null ? "缺数据" : `${snapshot.pe.toFixed(1)}x` },
         { label: "估值区间 Valuation Zone", value: getValuationZone(snapshot.pe) },
-        { label: "分数 Score", value: `${factor.score}` }
+        { label: "分数 Score", value: factor.score == null ? "未评分" : String(factor.score) }
       ],
-      note: isDerivedPe(data)
-        ? "当前 Forward PE 来自点位粗估，只作兜底参考，不按真实估值表述。"
+      note: snapshot.pe == null
+        ? "当前缺少有来源及日期的纳指100预期PE，不估算。"
         : "Forward PE越高，未来盈利预期下的估值压力越大，模型评分越低。"
     },
     vix: {
       zh: "VIX情绪因子",
       en: "Sentiment Factor",
-      zone: getSentimentZone(snapshot.vix),
+      zone: factor.score == null ? "数据不足" : getSentimentZone(snapshot.vix),
       rows: [
-        { label: "当前VIX Current VIX", value: snapshot.vix.toFixed(2) },
-        { label: "情绪状态 Market Sentiment", value: getSentimentZone(snapshot.vix) },
-        { label: "分数 Score", value: `${factor.score}` }
+        { label: "当前VIX Current VIX", value: marketValue(data.dataSources.vix) },
+        { label: "情绪状态 Market Sentiment", value: factor.score == null ? "数据不足" : getSentimentZone(snapshot.vix) },
+        { label: "分数 Score", value: factor.score == null ? "未评分" : String(factor.score) }
       ],
       note: "VIX偏低时不再直接判定为高风险，只提示不适合加速；恐慌抬升时，长期买入补偿会改善。"
     },
@@ -204,19 +216,20 @@ function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail
         { label: "RSI Relative Strength Index", value: technicals.rsi.toFixed(1) },
         { label: "MA20 20-Day Moving Average", value: formatNumber(technicals.sma20, 0) },
         { label: "MA60 60-Day Moving Average", value: formatNumber(technicals.sma60, 0) },
-        { label: "分数 Score", value: `${factor.score}` }
+        { label: "分数 Score", value: factor.score == null ? "未评分" : String(factor.score) }
       ],
       note: `趋势因子基于最近收盘价计算，收盘日为 ${snapshot.ndxCloseAsOf ?? "N/A"}。`
     },
     macro: {
       zh: "宏观因子",
       en: "Macro Factor",
-      zone: factor.score >= 60 ? "流动性友好 Supportive" : factor.score < 45 ? "压力区 Tight" : "中性 Neutral",
+      zone: factor.score == null ? "缺数据" : factor.score >= 60 ? "流动性友好 Supportive" : factor.score < 45 ? "压力区 Tight" : "中性 Neutral",
       rows: [
-        { label: "10Y美债收益率 US 10Y Treasury Yield", value: `${snapshot.tenYearYield.toFixed(2)}%` },
-        { label: "DXY美元指数 US Dollar Index", value: snapshot.dxy.toFixed(2) },
-        { label: "Fed政策利率 Fed Funds Rate", value: `${snapshot.fedRate.toFixed(2)}%` },
-        { label: "分数 Score", value: `${factor.score}` }
+        { label: "10Y美债收益率 US 10Y Treasury Yield", value: marketValue(data.dataSources.tenYearYield, 2, "%") },
+        { label: "DXY美元指数 US Dollar Index", value: marketValue(data.dataSources.dxy, 2, "") },
+        { label: "实际联邦基金利率 Fed Funds", value: marketValue(data.dataSources.fedRate, 2, "%") },
+        { label: "ISM 制造业 PMI", value: snapshot.pmi?.toFixed(1) ?? "缺数据" },
+        { label: "分数 Score", value: factor.score == null ? "未评分" : String(factor.score) }
       ],
       note: "宏观因子用于评估流动性环境和利率压力。"
     },
@@ -227,7 +240,7 @@ function getFactorDetail(factor: FactorScore, data: DashboardData): FactorDetail
       rows: [
         { label: "当前回撤 Current Drawdown", value: `${technicals.drawdown.toFixed(2)}%` },
         { label: "距离高点 Distance from High", value: `${Math.abs(technicals.drawdown).toFixed(2)}%` },
-        { label: "分数 Score", value: `${factor.score}` }
+        { label: "分数 Score", value: factor.score == null ? "未评分" : String(factor.score) }
       ],
       note: "回撤越深，长期定投性价比越高；回撤不深时，更适合维持基础节奏，不急着加速。"
     }
@@ -255,13 +268,16 @@ function SectionHeader({ title, note }: { title: string; note: string }) {
 }
 
 function ScorePanel({ data }: { data: DashboardData }) {
-  const chartData = [{ name: data.riskLevel, value: data.totalScore, fill: riskColor[data.riskLevel] }];
+  const grade = data.riskLevel;
+  const color = grade ? riskColor[grade] : "#7f91ad";
+  const english = grade ? riskEnglish[grade] : "Insufficient data";
+  const chartData = data.totalScore == null ? [] : [{ name: grade, value: data.totalScore, fill: color }];
 
   return (
     <section className="panel decision-panel score-panel">
       <div className="panel-header">
-        <TitlePair zh="综合信号" en="Composite Signal" />
-        <strong style={{ color: riskColor[data.riskLevel] }}>{riskEnglish[data.riskLevel]}</strong>
+        <TitlePair zh="定投吸引力" en="Accumulation Signal" />
+        <strong style={{ color: color }}>{english}</strong>
       </div>
       <div className="score-body">
         <div className="gauge-wrap">
@@ -272,13 +288,13 @@ function ScorePanel({ data }: { data: DashboardData }) {
             </RadialBarChart>
           </ResponsiveContainer>
           <div className="gauge-score">
-            <b>{data.totalScore}</b>
+            <b>{data.totalScore ?? "—"}</b>
             <span>/ 100</span>
           </div>
         </div>
-        <div className="rating-line" style={{ color: riskColor[data.riskLevel] }}>
-          <b>{data.riskLevel}</b>
-          <span>{riskEnglish[data.riskLevel]}</span>
+        <div className="rating-line" style={{ color: color }}>
+          <b>{grade ? signalLabel[grade] : "数据不足"}</b>
+          <span>{english}</span>
         </div>
         <p className="decision-copy">{getScoreConclusion(data.totalScore)}</p>
       </div>
@@ -290,16 +306,16 @@ function DcaPanel({ data }: { data: DashboardData }) {
   return (
     <section className="panel decision-panel action-panel">
       <div className="panel-header">
-        <TitlePair zh="定投建议" en="DCA Command" />
+        <TitlePair zh="模型参考倍率" en="DCA Reference" />
         <strong>{data.marketRegime}</strong>
       </div>
       <div className="action-body">
-        <b className="action-text">{data.dcaAction}</b>
-        <span className="action-mode">{dcaEnglish[data.dcaAction]}</span>
+        <b className="action-text">{data.dcaAction ?? "未生成"}</b>
+        <span className="action-mode">{data.dcaAction ? dcaEnglish[data.dcaAction] : "Insufficient data"}</span>
         <p className="decision-copy">{getTriggerReason(data)}</p>
         <div className="action-meta">
-          <span>Fwd PE {data.snapshot.pe.toFixed(1)}x{isDerivedPe(data) ? " 估算" : ""}</span>
-          <span>VIX {data.snapshot.vix.toFixed(2)}</span>
+          <span>Fwd PE {data.snapshot.pe == null ? "缺数据" : `${data.snapshot.pe.toFixed(1)}x`}</span>
+          <span>VIX {marketValue(data.dataSources.vix)}</span>
           <span>RSI {data.technicals.rsi.toFixed(1)}</span>
           <span>DD {data.technicals.drawdown.toFixed(2)}%</span>
         </div>
@@ -332,13 +348,13 @@ function StrategyStrip({ data }: { data: DashboardData }) {
     <section className="strategy-strip">
       <div>
         <span>执行口径</span>
-        <b>{data.dcaAction}</b>
+        <b>{data.dcaAction ?? "未生成"}</b>
         <small>{getScoreConclusion(data.totalScore)}</small>
       </div>
       <div>
         <span>加速条件</span>
         <b>等回撤 / 等波动</b>
-        <small>分数站上 60 后，再考虑提高定投强度。</small>
+        <small>仅完整数据可生成倍率；高吸引力不表示低风险。</small>
       </div>
       <div>
         <span>数据质量</span>
@@ -373,7 +389,7 @@ function DataSourcePanel({ data }: { data: DashboardData }) {
           <div className={`source-chip ${row.status}`} key={row.key}>
             <span>{row.label}</span>
             <b>{sourceStatusLabel[row.status]}</b>
-            <small>{row.source}</small>
+            <small>{row.source.startsWith("https://") ? <a href={row.source} target="_blank" rel="noreferrer">{row.key === "pmi" ? "ISM 官方月报" : "估值参考来源"}</a> : row.source}</small>
             <em>{row.asOf ? formatTime(row.asOf) : "N/A"}</em>
           </div>
         ))}
@@ -389,10 +405,10 @@ function FactorCard({ factor, data }: { factor: FactorScore; data: DashboardData
     <article className={`factor-card ${getFactorTone(factor.score)}`}>
       <div className="factor-top">
         <TitlePair zh={detail.zh} en={detail.en} />
-        <b style={{ color: factorColor[factor.key] }}>{factor.score}</b>
+        <b style={{ color: factorColor[factor.key] }}>{factor.score ?? "—"}</b>
       </div>
       <div className="factor-bar" aria-hidden="true">
-        <i style={{ width: `${factor.score}%`, background: factorColor[factor.key] }} />
+        <i style={{ width: `${factor.score ?? 0}%`, background: factorColor[factor.key] }} />
       </div>
       <div className="factor-rows">
         {detail.rows.map((row) => (
@@ -431,13 +447,13 @@ function TrendCharts({ data }: { data: DashboardData }) {
     <section className="chart-grid">
       <div className="panel chart-panel wide">
         <div className="panel-header">
-          <TitlePair zh="综合评分趋势" en="Composite Score Trend" />
+          <TitlePair zh="纳指100收盘走势" en="NDX Close History" />
           <strong>90D</strong>
         </div>
         <ResponsiveContainer width="100%" height={300}>
           <AreaChart data={data.history}>
             <defs>
-              <linearGradient id="scoreFill" x1="0" x2="0" y1="0" y2="1">
+              <linearGradient id="closeFill" x1="0" x2="0" y1="0" y2="1">
                 <stop offset="0%" stopColor="#66c7e6" stopOpacity={0.34} />
                 <stop offset="100%" stopColor="#66c7e6" stopOpacity={0.03} />
               </linearGradient>
@@ -445,13 +461,8 @@ function TrendCharts({ data }: { data: DashboardData }) {
             <CartesianGrid stroke="rgba(93, 122, 170, 0.18)" vertical={false} />
             <XAxis dataKey="date" tick={{ fill: "#7f91ad", fontSize: 11 }} minTickGap={34} />
             <YAxis yAxisId="left" tick={{ fill: "#7f91ad", fontSize: 11 }} domain={["dataMin", "dataMax"]} />
-            <YAxis yAxisId="right" orientation="right" tick={{ fill: "#7f91ad", fontSize: 11 }} domain={[0, 100]} />
             <Tooltip contentStyle={{ background: "#ffffff", border: "1px solid rgba(47, 64, 86, 0.14)", color: "#172033" }} />
-            <ReferenceLine yAxisId="right" y={35} stroke="#ef7b72" strokeDasharray="4 4" />
-            <ReferenceLine yAxisId="right" y={60} stroke="#d5a12f" strokeDasharray="4 4" />
-            <ReferenceLine yAxisId="right" y={80} stroke="#2eaa88" strokeDasharray="4 4" />
-            <Area yAxisId="right" type="monotone" dataKey="score" stroke="#66c7e6" fill="url(#scoreFill)" name="Score" />
-            <Line yAxisId="left" type="monotone" dataKey="close" stroke="#d9c46b" strokeWidth={2} dot={false} name="NDX" />
+            <Area yAxisId="left" type="monotone" dataKey="close" stroke="#66c7e6" fill="url(#closeFill)" name="NDX收盘" />
           </AreaChart>
         </ResponsiveContainer>
       </div>
@@ -483,16 +494,16 @@ function Heatmap({ data }: { data: DashboardData }) {
   return (
     <section className="panel heatmap-panel">
       <div className="panel-header">
-        <TitlePair zh="风险热力图" en="Risk Heatmap" />
+        <TitlePair zh="因子评分热力图" en="Factor Scores" />
         <strong>{data.marketRegime}</strong>
       </div>
       <div className="heatmap">
         {data.heatmap.map((item) => (
-          <div className="heat-cell" key={item.label} style={{ borderColor: riskColor[item.zone] }}>
+          <div className="heat-cell" key={item.label} style={{ borderColor: item.zone ? riskColor[item.zone] : "#7f91ad" }}>
             <span>{item.label}</span>
-            <b style={{ color: riskColor[item.zone] }}>{item.score}</b>
+            <b style={{ color: item.zone ? riskColor[item.zone] : "#7f91ad" }}>{item.score ?? "—"}</b>
             <small>
-              {item.zone} · {riskEnglish[item.zone]}
+              {item.zone ? signalLabel[item.zone] : "未评分"}
             </small>
           </div>
         ))}
@@ -505,7 +516,7 @@ function DrawdownPanel({ data }: { data: DashboardData }) {
   return (
     <section className="panel chart-panel">
       <div className="panel-header">
-        <TitlePair zh="回撤轨迹" en="Drawdown Tape" />
+        <TitlePair zh="距历史样本高点回撤" en="Drawdown from Observed High" />
         <strong>{data.technicals.drawdown.toFixed(2)}%</strong>
       </div>
       <ResponsiveContainer width="100%" height={240}>
@@ -566,6 +577,7 @@ export function Dashboard() {
       setData(nextData);
       saveCachedDashboard(nextData);
     } catch (requestError) {
+      setData((previous) => previous && ({ ...previous, totalScore: null, riskLevel: null, dcaAction: null, marketRegime: "数据不足", dataQuality: "fallback", aiReport: "刷新失败；暂不发布倍率，以下行情为上次读取。", warnings: ["刷新失败，页面仅显示上次读取的数据。", ...previous.warnings] }));
       setError(requestError instanceof Error ? requestError.message : "数据获取失败");
     } finally {
       setLoading(false);
@@ -583,13 +595,13 @@ export function Dashboard() {
     return [
       { label: "NDX", value: formatNumber(data.snapshot.ndx, 2), sub: getNdxDisplayMode(data) },
       { label: "NDX CLOSE", value: formatNumber(data.snapshot.ndxClose, 2), sub: data.snapshot.ndxCloseAsOf ?? "Close basis" },
-      { label: "NQ FUT", value: formatNumber(data.snapshot.nq, 2), sub: "Nasdaq Futures" },
-      { label: "VIX", value: formatNumber(data.snapshot.vix, 2), sub: "Volatility Index" },
-      { label: "US10Y", value: `${formatNumber(data.snapshot.tenYearYield, 2)}%`, sub: "Treasury Yield" },
-      { label: "DXY", value: formatNumber(data.snapshot.dxy, 2), sub: "US Dollar Index" },
-      { label: "GOLD", value: formatNumber(data.snapshot.gold, 1), sub: "Gold Futures" },
-      { label: "COPPER", value: formatNumber(data.snapshot.copper, 3), sub: "Copper Futures" },
-      { label: "FED", value: `${formatNumber(data.snapshot.fedRate, 2)}%`, sub: "Fed Funds Rate" }
+      { label: "NQ FUT", value: marketValue(data.dataSources.nq, 2, ""), sub: "Nasdaq Futures" },
+      { label: "VIX", value: marketValue(data.dataSources.vix, 2, ""), sub: "Volatility Index" },
+      { label: "US10Y", value: marketValue(data.dataSources.tenYearYield, 2, "%"), sub: "Treasury Yield" },
+      { label: "DXY", value: marketValue(data.dataSources.dxy, 2, ""), sub: "US Dollar Index" },
+      { label: "GOLD", value: marketValue(data.dataSources.gold, 1, ""), sub: "Gold Futures" },
+      { label: "COPPER", value: marketValue(data.dataSources.copper, 3, ""), sub: "Copper Futures" },
+      { label: "FED", value: marketValue(data.dataSources.fedRate, 2, "%"), sub: "Fed Funds Rate" }
     ];
   }, [data]);
 

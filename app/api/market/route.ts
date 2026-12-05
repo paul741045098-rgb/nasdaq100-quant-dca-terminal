@@ -3,22 +3,23 @@ import { generateAiReport } from "@/lib/ai-report";
 import { getCached, setCached } from "@/lib/cache";
 import { collectMarketData } from "@/lib/data-sources";
 import { buildFactorScores, getMarketRegime, getRiskLevel } from "@/lib/factors";
-import { macd, maxDrawdownFromHigh, rollingHistoryScore, rsi, sma } from "@/lib/indicators";
+import { macd, maxDrawdownFromHigh, marketPriceHistory, rsi, sma } from "@/lib/indicators";
+import { recentDate } from "@/lib/source-quality";
 import { DashboardData, DataQuality, MarketDataSource } from "@/types/market";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const revalidate = 0;
 
-const CACHE_KEY = "market-dashboard-v5";
+const CACHE_KEY = "market-dashboard-v6";
 const CACHE_TTL = 5 * 60 * 1000;
 const CORE_MARKET_KEYS = new Set(["ndxClose", "nq", "vix", "tenYearYield", "dxy", "gold", "copper"]);
 
 function getDataQuality(sources: MarketDataSource[], warnings: string[]): DataQuality {
-  const hasCoreFallback = sources.some((source) => CORE_MARKET_KEYS.has(source.key) && source.status === "fallback");
+  const hasCoreFallback = sources.some((source) => CORE_MARKET_KEYS.has(source.key) && (source.status === "fallback" || source.status === "missing"));
   if (hasCoreFallback) return "fallback";
 
-  const degraded = sources.filter((source) => source.status === "fallback" || source.status === "derived").length;
+  const degraded = sources.filter((source) => source.status === "fallback" || source.status === "derived" || source.status === "missing").length;
   if (degraded === 0 && warnings.length === 0) return "live";
 
   return "partial";
@@ -39,7 +40,17 @@ export async function GET() {
     const closes = market.ndxHistory.map((point) => point.close);
     const macdState = macd(closes);
     const drawdownState = maxDrawdownFromHigh(market.ndxHistory);
-    const previousCopperGoldRatio = market.previousCopperGoldRatio;
+    const now = new Date();
+    const isUsable = (key: "vix" | "tenYearYield" | "fedRate" | "dxy") => {
+      const source = market.dataSources[key];
+      return source.status !== "fallback" && source.status !== "missing" && source.status !== "derived" &&
+        recentDate(source.asOf, now, 7) ? source.value : null;
+    };
+    const validCopperGold = recentDate(market.copperGoldAsOf, now, 7);
+    const previousCopperGoldRatio = validCopperGold ? market.previousCopperGoldRatio : null;
+    const copperGoldRatio = validCopperGold ? market.snapshot.copperGoldRatio : null;
+    const vix = isUsable("vix");
+    const pmi = market.pmiCurrent ? market.snapshot.pmi : null;
 
     const technicals = {
       sma20: sma(closes, 20),
@@ -53,24 +64,25 @@ export async function GET() {
 
     const factorResult = buildFactorScores({
       pe: market.snapshot.pe,
-      vix: market.snapshot.vix,
-      tenYearYield: market.snapshot.tenYearYield,
-      fedRate: market.snapshot.fedRate,
-      dxy: market.snapshot.dxy,
-      pmi: market.snapshot.pmi,
-      copperGoldRatio: market.snapshot.copperGoldRatio,
+      vix,
+      tenYearYield: isUsable("tenYearYield"),
+      fedRate: isUsable("fedRate"),
+      dxy: isUsable("dxy"),
+      pmi,
+      copperGoldRatio,
       previousCopperGoldRatio,
-      technicals
+      technicals,
+      technicalsValid: closes.length >= 60 && recentDate(market.dataSources.ndxClose.asOf, now, 7)
     });
 
-    const macroScore = factorResult.factors.find((factor) => factor.key === "macro")?.score ?? 50;
-    const trendScore = factorResult.factors.find((factor) => factor.key === "trend")?.score ?? 50;
+    const macroScore = factorResult.factors.find((factor) => factor.key === "macro")?.score ?? null;
+    const trendScore = factorResult.factors.find((factor) => factor.key === "trend")?.score ?? null;
     const marketRegime = getMarketRegime({
       macroScore,
       trendScore,
-      vix: market.snapshot.vix,
-      pmi: market.snapshot.pmi,
-      copperGoldRatio: market.snapshot.copperGoldRatio,
+      vix,
+      pmi,
+      copperGoldRatio,
       previousCopperGoldRatio
     });
 
@@ -82,16 +94,18 @@ export async function GET() {
       riskLevel: factorResult.riskLevel,
       dcaAction: factorResult.dcaAction,
       marketRegime,
-      history: rollingHistoryScore(market.ndxHistory, market.snapshot.vix),
+      history: marketPriceHistory(market.ndxHistory),
       heatmap: factorResult.factors.map((factor) => ({
         label: factor.label.replace("因子", ""),
         score: factor.score,
-        zone: getRiskLevel(factor.score)
+        zone: factor.score == null ? null : getRiskLevel(factor.score)
       })),
-      dataQuality: getDataQuality(Object.values(market.dataSources), market.warnings),
+      dataQuality: getDataQuality(Object.values(market.dataSources), factorResult.totalScore == null ? ["评分输入缺失"] : market.warnings),
       dataSources: market.dataSources,
       sources: market.sources,
-      warnings: market.warnings
+      warnings: factorResult.totalScore == null
+        ? [`未生成五因子倍率：${factorResult.factors.filter((factor) => factor.score == null).map((factor) => factor.label).join("、")}缺少可靠输入。`, ...market.warnings]
+        : market.warnings
     };
 
     const data: DashboardData = {

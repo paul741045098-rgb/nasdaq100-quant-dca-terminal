@@ -13,7 +13,7 @@ function factor(factors: FactorScore[], key: FactorScore["key"]) {
 }
 
 function riskLabel(level: RiskLevel) {
-  return level === "安全" ? "安全区间" : `${level}区间`;
+  return `${({极危险:"吸引力很低",偏危险:"吸引力较低",中性:"吸引力中性",偏安全:"吸引力较高",安全:"吸引力很高"})[level]}`;
 }
 
 function degradedMacroNote(data: Omit<DashboardData, "aiReport">) {
@@ -22,6 +22,9 @@ function degradedMacroNote(data: Omit<DashboardData, "aiReport">) {
 }
 
 export function generateDailyAssessment(data: Omit<DashboardData, "aiReport">) {
+  if (data.totalScore == null || data.riskLevel == null || data.dcaAction == null) {
+    return "五因子输入未通过数据核验，本期不发布综合分或定投倍率。可查看其余已核验因子和来源。";
+  }
   const valuation = factor(data.factors, "valuation");
   const vix = factor(data.factors, "vix");
   const trend = factor(data.factors, "trend");

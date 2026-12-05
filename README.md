@@ -8,7 +8,7 @@
 - 构建 PE估值、VIX情绪、趋势、宏观、回撤五因子评分
 - 输出综合得分、风险等级、定投倍率建议
 - 生成 120-180 字 Daily Model Assessment
-- 服务端 8 分钟缓存 + 浏览器本地缓存，降低免费数据源频率压力
+- 服务端 5 分钟缓存 + 浏览器本地缓存，降低免费数据源频率压力
 - 浅色数据仪表盘 UI，支持移动端适配和截图复盘
 
 ## 数据源策略
@@ -20,15 +20,15 @@
 - VIX：优先 Polygon 授权指数行情，失败后使用 FMP / Yahoo / CNBC
 - 10Y：优先 FRED `DGS10`，失败后使用 FMP / Yahoo / CNBC
 - NQ、DXY、黄金、铜：优先 FMP 专业接口，失败后使用 Yahoo / CNBC / Stooq 免费延迟行情
-- 美联储利率、PMI：优先 FRED API 最近有效值
-- PE：统一使用 Forward PE 口径；优先用 FMP 价格 / 下一财年 EPS 预期计算，失败后使用 AlphaVantage `ForwardPE`；未配置时可用 `NASDAQ100_FORWARD_PE` 手动录入，最后才标记为 NDX 点位粗估
-- 铜金比动量：优先用 Yahoo 铜、金最近有效日线计算；不可用时按中性处理并输出 warning
+- 实际联邦基金利率使用 FRED DFF；制造业 PMI 使用 ISM 当期月报（官网或 ISM 在 PR Newswire 发布的原稿），展示所属月份。若只能核验上期，可展示但不参与当期倍率。
+- PE：只接受有来源和观测日期、14 天内的纳指100未来12个月预期 PE 手动录入；不将指数点位、QQQ 或过去盈利口径作为替代。
+- 铜金比动量：使用两组同交易日的铜、金最近日线；缺失或过期时不评分。
 
 页面顶部状态含义：
 
-- `LIVE`：关键数据均来自实时或最新有效外部源
-- `PARTIAL`：核心行情可用，但 PE/FRED 等增强数据存在估算或降级
-- `FALLBACK`：核心行情字段存在不可用项
+- `LIVE`：关键字段已取得有效外部数据，不表示所有报价均实时。
+- `PARTIAL`：核心行情可用，但 PE、PMI 等数据缺失、降级或过期。
+- `FALLBACK`：有核心行情不可用；不填假报价。
 
 ## 环境变量
 
@@ -39,25 +39,23 @@ FRED_API_KEY=
 POLYGON_API_KEY=
 POLYGON_NDX_TICKER=I:NDX
 FMP_API_KEY=
-ALPHAVANTAGE_API_KEY=
 NASDAQ100_FORWARD_PE=
+NASDAQ100_FORWARD_PE_AS_OF=
+NASDAQ100_FORWARD_PE_SOURCE=
 MODEL_API_URL=
 ```
 
-- `FRED_API_KEY`：改善 Fed Funds Rate、PMI 等宏观数据
+- `FRED_API_KEY`：用于实际联邦基金利率和 10 年期美债收益率。
 - `POLYGON_API_KEY`：改善 VIX / NDX 实时指数类行情质量
 - `POLYGON_NDX_TICKER`：覆盖 Polygon NDX 实时指数 ticker，默认 `I:NDX`
-- `FMP_API_KEY`：改善 DXY、商品、估值类数据
-- `ALPHAVANTAGE_API_KEY`：估值类备用数据源
-- `NASDAQ100_FORWARD_PE`：当 API 不能返回 Forward PE 时，可手动填入可信来源的 Nasdaq100 Forward PE
+- `FMP_API_KEY`：改善 DXY、商品等行情
+- `NASDAQ100_FORWARD_PE`、`NASDAQ100_FORWARD_PE_AS_OF`（YYYY-MM-DD）、`NASDAQ100_FORWARD_PE_SOURCE`（HTTPS URL）：录入经核验的纳指100未来12个月预期 PE、观测日期和来源。
 - `MODEL_API_URL`：小红书日报和校验脚本使用的模型接口；未配置时默认先读本地 `http://localhost:3000/api/market`
 - 未配置时应用仍可运行，但页面会明确显示降级或估算提示
 
 可选符号覆盖：
 
 ```bash
-FMP_PE_SYMBOL=QQQ
-FMP_FORWARD_PE_SYMBOL=QQQ
 FMP_NQ_SYMBOL=NQUSD
 FMP_VIX_SYMBOL=^VIX
 FMP_DXY_SYMBOL=DXY
@@ -83,6 +81,7 @@ http://localhost:3000
 
 ```bash
 npm run build
+node --test tests/*.test.cjs
 ```
 
 ## Vercel 部署步骤
@@ -95,6 +94,7 @@ npm run build
 
 ```bash
 npm run build
+node --test tests/*.test.cjs
 ```
 
 6. Output Directory 保持默认，不需要填写。
@@ -121,8 +121,8 @@ app/api/market/route.ts
 
 - 服务端内存缓存可减少同一实例内的重复请求
 - Vercel Serverless 实例可能冷启动或被回收，内存缓存不保证永久存在
-- 接口设置了 `Cache-Control: public, s-maxage=480, stale-while-revalidate=120`
-- 前端 localStorage 缓存版本为 `nasdaq-five-factor-cache-v3`
+- 接口设置了 `Cache-Control: public, s-maxage=300, stale-while-revalidate=60`
+- 前端 localStorage 缓存版本为 `nasdaq-five-factor-cache-v6`
 
 ## 项目结构
 
@@ -146,11 +146,13 @@ types/
 
 ## 定投规则
 
-- `0-20`：极危险 Extreme Risk，暂停定投
-- `21-35`：偏危险 High Risk，0.5倍防守定投
-- `36-60`：中性 Neutral，1.0倍标准定投
-- `61-80`：偏安全 Moderately Safe，1.5倍积极定投
-- `81-100`：安全 Safe，2.0倍加倍投入
+- `0-20`：吸引力很低，暂停定投
+- `21-35`：吸引力较低，0.5倍防守定投
+- `36-60`：吸引力中性，1.0倍标准定投
+- `61-80`：吸引力较高，1.5倍积极定投
+- `81-100`：吸引力很高，2.0倍加倍投入
+
+任何因子缺乏可验证输入时，接口的综合分及倍率为 `null`，不是零分或暂停定投。历史图只展示实际收盘与样本内回撤，不展示历史五因子分数；信号等级是定投吸引力标签，并非风险预测。既有权重与倍率阈值未经同预算的样本外回测，不宜用于自动下单。
 
 ## 免责声明
 
