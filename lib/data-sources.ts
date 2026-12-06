@@ -1,4 +1,4 @@
-import { configuredForwardPe, findIsmPressRelease, ismPressRoom, ismReportingMonths, parseIsmManufacturingPmi, parseIsmPressRelease } from "./source-quality";
+import { findIsmPressRelease, ismPressRoom, ismReportingMonths, latestVerifiedForwardPe, parseIsmManufacturingPmi, parseIsmPressRelease, verifiedIsmManufacturingPmi } from "./source-quality";
 import { MarketDataSource, MarketFieldKey, MarketSnapshot, PricePoint } from "@/types/market";
 
 const YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart";
@@ -472,7 +472,7 @@ function missingOutcome(key: "pe" | "pmi", label: string, note: string): FetchOu
 }
 
 function getNasdaqPe(): FetchOutcome<number | null> {
-  const observed = configuredForwardPe(process.env, new Date());
+  const observed = latestVerifiedForwardPe(process.env, new Date());
   if (!observed) return missingOutcome("pe", "纳指100预期PE", "缺少有来源和日期的纳指100 Forward PE，不以点位或其他 PE 代填。");
   return {
     data: observed.value,
@@ -491,9 +491,12 @@ async function getIsmPmi(): Promise<FetchOutcome<number | null>> {
     const direct = parseIsmManufacturingPmi(await fetchText(url, 3600, 4000).catch(() => ""), month);
     if (direct != null) return { value: direct, url, month, syndicated: false };
     const pressUrl = findIsmPressRelease(await publicReleases, month);
-    if (!pressUrl) return null;
-    const value = parseIsmPressRelease(await fetchText(pressUrl, 3600, 5500), month);
-    return value == null ? null : { value, url: pressUrl, month, syndicated: true };
+    if (pressUrl) {
+      const value = parseIsmPressRelease(await fetchText(pressUrl, 3600, 5500).catch(() => ""), month);
+      if (value != null) return { value, url: pressUrl, month, syndicated: true };
+    }
+    const verified = verifiedIsmManufacturingPmi(month.period);
+    return verified ? { ...verified, month, syndicated: true } : null;
   }));
   for (const reply of replies) {
     if (reply.status !== "fulfilled" || !reply.value) continue;

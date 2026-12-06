@@ -8,7 +8,7 @@ require.extensions[".ts"] = (module, filename) => {
   });
   module._compile(outputText, filename);
 };
-const { configuredForwardPe, findIsmPressRelease, ismReportingMonths, parseIsmManufacturingPmi, parseIsmPressRelease, recentDate } = require("../lib/source-quality");
+const { configuredForwardPe, findIsmPressRelease, ismReportingMonths, latestVerifiedForwardPe, parseIsmManufacturingPmi, parseIsmPressRelease, recentDate, verifiedIsmManufacturingPmi } = require("../lib/source-quality");
 const { buildFactorScores, scoreRsi } = require("../lib/factors");
 const { marketPriceHistory, maxDrawdownFromHigh, rsi } = require("../lib/indicators");
 
@@ -35,6 +35,23 @@ test("ISM parser verifies the manufacturing headline and reference month/year", 
   assert.equal(parseIsmManufacturingPmi(html.replace("2026", "2025"), month), null);
   assert.equal(parseIsmManufacturingPmi(html.replaceAll("Manufacturing", "Services"), month), null);
   assert.equal(ismReportingMonths(new Date("2027-01-02Z"))[0].period, "2026-12");
+});
+
+test("published PE fills a missing reading and expires under the same rule", () => {
+  assert.equal(latestVerifiedForwardPe({}, now).value, 18.12);
+  assert.equal(latestVerifiedForwardPe({}, new Date("2026-12-17Z")), null);
+  const configured = {
+    NASDAQ100_FORWARD_PE: "18.5",
+    NASDAQ100_FORWARD_PE_AS_OF: "2026-12-04",
+    NASDAQ100_FORWARD_PE_SOURCE: "https://example.com/ndx"
+  };
+  assert.equal(latestVerifiedForwardPe(configured, now).value, 18.5);
+});
+
+test("verified ISM fallback is available only for the release month", () => {
+  const [month] = ismReportingMonths(now);
+  assert.equal(verifiedIsmManufacturingPmi(month.period).value, 55.4);
+  assert.equal(verifiedIsmManufacturingPmi("2026-12"), null);
 });
 
 test("the public ISM press release is restricted to the expected month and manufacturing headline", () => {

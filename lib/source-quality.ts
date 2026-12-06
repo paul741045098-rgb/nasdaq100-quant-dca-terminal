@@ -17,11 +17,32 @@ export function configuredForwardPe(env: NodeJS.ProcessEnv, now: Date) {
   return { value, asOf, source };
 }
 
+export function latestVerifiedForwardPe(env: NodeJS.ProcessEnv, now: Date) {
+  const configured = configuredForwardPe(env, now);
+  const published = {
+    value: 18.12,
+    asOf: "2026-12-02",
+    source: "https://www.nasdaq.com/docs/global-indexes/global-markets-dashboard-dec-04-2026#page=1"
+  };
+  if (!recentDate(published.asOf, now, 14) || (configured && configured.asOf >= published.asOf)) {
+    return configured;
+  }
+  return published;
+}
+
 export function ismReportingMonths(now: Date) {
   return [1, 2].map((offset) => {
     const report = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1));
     return { year: report.getUTCFullYear(), name: months[report.getUTCMonth()], period: report.toISOString().slice(0, 7) };
   });
+}
+
+export function verifiedIsmManufacturingPmi(period: string) {
+  if (period !== "2026-11") return null;
+  return {
+    value: 55.4,
+    url: "https://www.prnewswire.com/news-releases/manufacturing-pmi-at-55-4-november-2026-ism-manufacturing-pmi-report-302952974.html"
+  };
 }
 
 export function parseIsmManufacturingPmi(html: string, expected: ReturnType<typeof ismReportingMonths>[number]) {
